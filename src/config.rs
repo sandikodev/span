@@ -1,0 +1,419 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "distro", rename_all = "snake_case")]
+pub enum TargetPreference {
+    Auto,
+    Native,
+    Wsl(Option<String>),
+}
+
+impl Default for TargetPreference {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum OAuthMode {
+    BuiltIn,
+    External { command: String },
+    Disabled,
+}
+
+impl Default for OAuthMode {
+    fn default() -> Self {
+        Self::BuiltIn
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub target: TargetPreference,
+    pub supergateway_port: u16,
+    pub oauth_port: u16,
+    pub config_path: PathBuf,
+    pub oauth_mode: OAuthMode,
+    pub allow_unauthenticated_tunnel: bool,
+    pub extra_tunnel_args: Vec<String>,
+    pub external_oauth_passcode_file: Option<PathBuf>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            target: TargetPreference::Auto,
+            supergateway_port: 8000,
+            oauth_port: 8002,
+            config_path: default_servers_json_path(),
+            oauth_mode: OAuthMode::BuiltIn,
+            allow_unauthenticated_tunnel: false,
+            extra_tunnel_args: Vec::new(),
+            external_oauth_passcode_file: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerEndpoint {
+    pub name: String,
+    pub route_path: String,
+    pub transport: String,
+}
+
+pub fn default_app_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("supergateway-tray")
+}
+
+pub fn default_servers_json_path() -> PathBuf {
+    default_app_dir().join("servers.json")
+}
+
+pub fn default_config_toml_path() -> PathBuf {
+    default_app_dir().join("config.toml")
+}
+
+impl AppConfig {
+    pub fn load_or_default() -> Self {
+        let path = default_config_toml_path();
+        Self::load_from(&path).unwrap_or_default()
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&default_config_toml_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        let encoded = toml::to_string_pretty(self).map_err(|e| format!("serialize config: {e}"))?;
+        fs::write(path, encoded).map_err(|e| format!("write {}: {e}", path.display()))
+    }
+}
+
+pub fn write_secret_file(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+pub fn strip_jsonc_comments_and_trailing_commas(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut no_comments = String::with_capacity(raw.len());
+    let mut i = 0;
+    let mut in_string = false;
+    let mut escape = false;
+
+    while i < bytes.len() {
+        let ch = bytes[i] as char;
+        if in_string {
+            no_comments.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            no_comments.push(ch);
+            i += 1;
+        } else if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            let next_char = raw[i..].chars().next().unwrap();
+            no_comments.push(next_char);
+            i += next_char.len_utf8();
+        }
+    }
+
+    // Remove trailing commas before } or ] outside strings.
+    let nb = no_comments.as_bytes();
+    let mut out = String::with_capacity(no_comments.len());
+    let mut j = 0;
+    in_string = false;
+    escape = false;
+
+    while j < nb.len() {
+        let ch = nb[j] as char;
+        if in_string {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            j += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            j += 1;
+        } else if ch == ',' {
+            let mut k = j + 1;
+            while k < nb.len() && (nb[k] as char).is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < nb.len() && (nb[k] == b'}' || nb[k] == b']') {
+                j += 1;
+                continue;
+            }
+            out.push(',');
+            j += 1;
+        } else {
+            let next_char = no_comments[j..].chars().next().unwrap();
+            out.push(next_char);
+            j += next_char.len_utf8();
+        }
+    }
+    out
+}
+
+fn normalize_route_segment(path: &str) -> String {
+    let trimmed = path.trim();
+    let with_slash = if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    };
+    let clean = with_slash.trim_end_matches('/');
+    if clean.is_empty() {
+        "/".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+pub fn parse_servers_json(raw: &str) -> Result<Vec<ServerEndpoint>, String> {
+    let cleaned = strip_jsonc_comments_and_trailing_commas(raw);
+    let root: Value = serde_json::from_str(&cleaned).map_err(|e| format!("Invalid JSON/JSONC: {e}"))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| "Config root must be a JSON object".to_string())?;
+
+    let top_transport = obj.get("outputTransport").and_then(Value::as_str);
+    let top_mcp_path = obj.get("streamableHttpPath").and_then(Value::as_str);
+    let top_sse_path = obj.get("ssePath").and_then(Value::as_str);
+    let top_msg_path = obj.get("messagePath").and_then(Value::as_str);
+
+    let servers = obj
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "Config must contain an \"mcpServers\" object".to_string())?;
+
+    let mut endpoints = Vec::new();
+    for (name, val) in servers {
+        let Some(entry) = val.as_object() else {
+            return Err(format!("Entry \"mcpServers.{name}\" must be an object"));
+        };
+        if entry.get("disabled").and_then(Value::as_bool) == Some(true)
+            || entry.get("enabled").and_then(Value::as_bool) == Some(false)
+        {
+            continue;
+        }
+
+        let is_combined = entry.get("mcpServers").is_some();
+        let is_url = !is_combined && entry.get("url").is_some();
+        let transport = entry
+            .get("outputTransport")
+            .and_then(Value::as_str)
+            .or(top_transport)
+            .unwrap_or(if is_url { "stdio" } else { "sse" });
+
+        let base_path = match entry.get("path").and_then(Value::as_str) {
+            Some(p) => normalize_route_segment(p),
+            None => format!("/{name}"),
+        };
+        let prefix = if base_path == "/" { "" } else { base_path.as_str() };
+
+        let route_path = match transport {
+            "streamableHttp" => {
+                let p = entry
+                    .get("streamableHttpPath")
+                    .and_then(Value::as_str)
+                    .or(top_mcp_path)
+                    .unwrap_or("/mcp");
+                format!("{prefix}{}", normalize_route_segment(p))
+            }
+            "sse" => {
+                let p = entry
+                    .get("ssePath")
+                    .and_then(Value::as_str)
+                    .or(top_sse_path)
+                    .unwrap_or("/sse");
+                format!("{prefix}{}", normalize_route_segment(p))
+            }
+            "ws" => {
+                let p = entry
+                    .get("messagePath")
+                    .and_then(Value::as_str)
+                    .or(top_msg_path)
+                    .unwrap_or("/message");
+                format!("{prefix}{}", normalize_route_segment(p))
+            }
+            "stdio" => "(stdio)".to_string(),
+            other => {
+                return Err(format!(
+                    "Unsupported outputTransport \"{other}\" on \"{name}\""
+                ));
+            }
+        };
+
+        endpoints.push(ServerEndpoint {
+            name: name.clone(),
+            route_path,
+            transport: transport.to_string(),
+        });
+    }
+
+    if endpoints.is_empty() {
+        return Err("No enabled servers found in \"mcpServers\"".to_string());
+    }
+    Ok(endpoints)
+}
+
+pub fn starter_servers_json(os_hint: &str) -> String {
+    let example_cmd = if os_hint.eq_ignore_ascii_case("windows") {
+        r#"    "filesystem": {
+      "path": "/",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    }"#
+    } else {
+        r#"    "filesystem": {
+      "path": "/",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+    }"#
+    };
+
+    format!(
+        r#"{{
+  "port": 8000,
+  "host": "127.0.0.1",
+  "outputTransport": "streamableHttp",
+  "stateful": true,
+  "healthEndpoint": ["/healthz"],
+  "mcpServers": {{
+{example_cmd}
+  }}
+}}
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_config_roundtrip_toml() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-cfg-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let cfg = AppConfig {
+            target: TargetPreference::Wsl(Some("Ubuntu".to_string())),
+            supergateway_port: 8100,
+            oauth_port: 8102,
+            config_path: PathBuf::from("/tmp/servers.json"),
+            oauth_mode: OAuthMode::BuiltIn,
+            allow_unauthenticated_tunnel: false,
+            extra_tunnel_args: vec!["--protocol".into(), "http2".into()],
+            external_oauth_passcode_file: None,
+        };
+        cfg.save_to(&path).unwrap();
+        let loaded = AppConfig::load_from(&path).unwrap();
+        assert_eq!(cfg, loaded);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_parse_single_and_multi_entry_jsonc_servers() {
+        let single = r#"{
+          // single combined root entry
+          "outputTransport": "streamableHttp",
+          "mcpServers": {
+            "host": {
+              "path": "/",
+              "streamableHttpPath": "/mcp",
+              "mcpServers": {
+                "a": { "command": "echo", "args": ["//not-a-comment"], },
+              },
+            },
+          },
+        }"#;
+        let parsed_single = parse_servers_json(single).unwrap();
+        assert_eq!(parsed_single.len(), 1);
+        assert_eq!(parsed_single[0].route_path, "/mcp");
+        assert_eq!(parsed_single[0].transport, "streamableHttp");
+
+        let multi = r#"{
+          /* multi entry */
+          "outputTransport": "streamableHttp",
+          "mcpServers": {
+            "git": { "command": "uvx", "args": ["mcp-server-git"] },
+            "fs": { "command": "npx", "args": ["fs"], "outputTransport": "sse" },
+            "off": { "command": "true", "disabled": true }
+          }
+        }"#;
+        let parsed_multi = parse_servers_json(multi).unwrap();
+        assert_eq!(parsed_multi.len(), 2);
+        let git = parsed_multi.iter().find(|e| e.name == "git").unwrap();
+        let fs_e = parsed_multi.iter().find(|e| e.name == "fs").unwrap();
+        assert_eq!(git.route_path, "/git/mcp");
+        assert_eq!(fs_e.route_path, "/fs/sse");
+    }
+
+    #[test]
+    fn test_parse_servers_json_rejects_empty_or_invalid() {
+        assert!(parse_servers_json("{}").is_err());
+        assert!(parse_servers_json("{\"mcpServers\":{}}").is_err());
+        assert!(parse_servers_json("not json").is_err());
+    }
+
+    #[test]
+    fn test_starter_servers_json_valid() {
+        let raw = starter_servers_json("linux");
+        assert!(!raw.contains("Sandikodev"));
+        assert!(!raw.contains("/home/dev"));
+        let parsed = parse_servers_json(&raw).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].route_path, "/mcp");
+    }
+}
