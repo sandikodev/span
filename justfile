@@ -29,9 +29,9 @@ lint:
 test:
     cargo test
 
-# Full verification (format, clippy, tests, and Windows cross-check if cargo-xwin is installed)
+# Full verification (format, clippy, tests, and Windows cross-clippy if cargo-xwin is installed)
 check: lint test
-    @if command -v cargo-xwin >/dev/null 2>&1; then cargo xwin check --target x86_64-pc-windows-msvc; fi
+    @if command -v cargo-xwin >/dev/null 2>&1; then cargo xwin clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings; fi
 
 # Build portable Linux + Windows release binaries in dist/
 release:
