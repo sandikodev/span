@@ -1,4 +1,5 @@
 pub mod config;
+pub mod oauth;
 pub mod platform;
 
 pub fn embedded_icon_png() -> &'static [u8] {

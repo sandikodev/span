@@ -1,0 +1,403 @@
+use crate::config::write_secret_file;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const ACCESS_TTL_SECS: u64 = 24 * 60 * 60;
+const REFRESH_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+const CODE_TTL_SECS: u64 = 5 * 60;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthClient {
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_expires_at: Option<u64>,
+    pub client_id_issued_at: u64,
+    pub client_name: String,
+    pub redirect_uris: Vec<String>,
+    pub grant_types: Vec<String>,
+    pub response_types: Vec<String>,
+    pub token_endpoint_auth_method: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthCodeRecord {
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub scope: String,
+    pub code_challenge: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenRecord {
+    pub client_id: String,
+    pub scope: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PersistedState {
+    clients: HashMap<String, OAuthClient>,
+    access_tokens: HashMap<String, TokenRecord>,
+    refresh_tokens: HashMap<String, TokenRecord>,
+}
+
+pub struct OAuthStore {
+    state_dir: PathBuf,
+    passcode: String,
+    clients: HashMap<String, OAuthClient>,
+    codes: HashMap<String, AuthCodeRecord>,
+    csrf: HashMap<String, u64>,
+    access_tokens: HashMap<String, TokenRecord>,
+    refresh_tokens: HashMap<String, TokenRecord>,
+}
+
+impl OAuthStore {
+    pub fn load_or_init(state_dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(state_dir)
+            .map_err(|e| format!("create oauth dir {}: {e}", state_dir.display()))?;
+
+        let passcode_path = state_dir.join(".oauth-passcode");
+        let passcode = match fs::read_to_string(&passcode_path) {
+            Ok(existing) if !existing.trim().is_empty() => existing.trim().to_string(),
+            _ => {
+                let fresh = generate_passcode();
+                write_secret_file(&passcode_path, &format!("{fresh}\n"))
+                    .map_err(|e| format!("write passcode: {e}"))?;
+                fresh
+            }
+        };
+
+        let state_path = state_dir.join("oauth-state.json");
+        let mut persisted: PersistedState = fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let now = now_secs();
+        persisted.access_tokens.retain(|_, v| v.expires_at > now);
+        persisted.refresh_tokens.retain(|_, v| v.expires_at > now);
+
+        Ok(Self {
+            state_dir: state_dir.to_path_buf(),
+            passcode,
+            clients: persisted.clients,
+            codes: HashMap::new(),
+            csrf: HashMap::new(),
+            access_tokens: persisted.access_tokens,
+            refresh_tokens: persisted.refresh_tokens,
+        })
+    }
+
+    pub fn passcode(&self) -> &str {
+        &self.passcode
+    }
+
+    pub fn passcode_file(&self) -> PathBuf {
+        self.state_dir.join(".oauth-passcode")
+    }
+
+    pub fn regenerate_passcode(&mut self) -> Result<String, String> {
+        let fresh = generate_passcode();
+        write_secret_file(&self.passcode_file(), &format!("{fresh}\n"))
+            .map_err(|e| format!("write passcode: {e}"))?;
+        self.passcode = fresh.clone();
+        self.codes.clear();
+        self.csrf.clear();
+        self.access_tokens.clear();
+        self.refresh_tokens.clear();
+        self.save()?;
+        Ok(fresh)
+    }
+
+    pub fn register_client(
+        &mut self,
+        client_name: String,
+        redirect_uris: Vec<String>,
+        grant_types: Vec<String>,
+        response_types: Vec<String>,
+        auth_method: String,
+    ) -> Result<OAuthClient, String> {
+        if redirect_uris.is_empty() {
+            return Err("redirect_uris required".into());
+        }
+        let client_id = format!("sg_{}", random_token(16));
+        let client_secret = if auth_method == "none" {
+            None
+        } else {
+            Some(random_token(24))
+        };
+        let client = OAuthClient {
+            client_id: client_id.clone(),
+            client_secret_expires_at: client_secret.as_ref().map(|_| 0),
+            client_secret,
+            client_id_issued_at: now_secs(),
+            client_name,
+            redirect_uris,
+            grant_types,
+            response_types,
+            token_endpoint_auth_method: auth_method,
+        };
+        self.clients.insert(client_id, client.clone());
+        self.save()?;
+        Ok(client)
+    }
+
+    pub fn get_client(&self, client_id: &str) -> Option<&OAuthClient> {
+        self.clients.get(client_id)
+    }
+
+    pub fn issue_csrf(&mut self) -> String {
+        let now = now_secs();
+        self.csrf.retain(|_, exp| *exp > now);
+        let tok = random_token(16);
+        self.csrf.insert(tok.clone(), now + CODE_TTL_SECS);
+        tok
+    }
+
+    pub fn consume_csrf(&mut self, token: &str) -> bool {
+        let now = now_secs();
+        self.csrf.remove(token).is_some_and(|exp| exp > now)
+    }
+
+    pub fn verify_passcode(&self, candidate: &str) -> bool {
+        safe_eq(candidate.trim(), &self.passcode)
+    }
+
+    pub fn issue_code(
+        &mut self,
+        client_id: String,
+        redirect_uri: String,
+        scope: String,
+        code_challenge: String,
+    ) -> String {
+        let code = random_token(24);
+        self.codes.insert(
+            code.clone(),
+            AuthCodeRecord {
+                client_id,
+                redirect_uri,
+                scope,
+                code_challenge,
+                expires_at: now_secs() + CODE_TTL_SECS,
+            },
+        );
+        code
+    }
+
+    pub fn exchange_code(
+        &mut self,
+        client_id: &str,
+        client_secret: Option<&str>,
+        code: &str,
+        redirect_uri: &str,
+        code_verifier: &str,
+    ) -> Result<(String, String, u64, String), (&'static str, &'static str)> {
+        self.verify_client_credentials(client_id, client_secret)?;
+        let record = self
+            .codes
+            .remove(code)
+            .ok_or(("invalid_grant", "unknown or expired authorization code"))?;
+        if record.expires_at <= now_secs()
+            || record.client_id != client_id
+            || record.redirect_uri != redirect_uri
+        {
+            return Err(("invalid_grant", "authorization code mismatch or expired"));
+        }
+        if code_verifier.is_empty() || pkce_s256(code_verifier) != record.code_challenge {
+            return Err(("invalid_grant", "PKCE verification failed"));
+        }
+
+        let access = random_token(32);
+        let refresh = random_token(32);
+        let now = now_secs();
+        self.access_tokens.insert(
+            access.clone(),
+            TokenRecord {
+                client_id: client_id.to_string(),
+                scope: record.scope.clone(),
+                expires_at: now + ACCESS_TTL_SECS,
+            },
+        );
+        self.refresh_tokens.insert(
+            refresh.clone(),
+            TokenRecord {
+                client_id: client_id.to_string(),
+                scope: record.scope.clone(),
+                expires_at: now + REFRESH_TTL_SECS,
+            },
+        );
+        let _ = self.save();
+        Ok((access, refresh, ACCESS_TTL_SECS, record.scope))
+    }
+
+    pub fn exchange_refresh(
+        &mut self,
+        client_id: &str,
+        client_secret: Option<&str>,
+        refresh_token: &str,
+    ) -> Result<(String, String, u64, String), (&'static str, &'static str)> {
+        self.verify_client_credentials(client_id, client_secret)?;
+        let record = self
+            .refresh_tokens
+            .get(refresh_token)
+            .cloned()
+            .ok_or(("invalid_grant", "unknown refresh token"))?;
+        if record.expires_at <= now_secs() || record.client_id != client_id {
+            return Err(("invalid_grant", "refresh token expired or client mismatch"));
+        }
+        let access = random_token(32);
+        self.access_tokens.insert(
+            access.clone(),
+            TokenRecord {
+                client_id: client_id.to_string(),
+                scope: record.scope.clone(),
+                expires_at: now_secs() + ACCESS_TTL_SECS,
+            },
+        );
+        let _ = self.save();
+        Ok((access, refresh_token.to_string(), ACCESS_TTL_SECS, record.scope))
+    }
+
+    pub fn validate_access_token(&mut self, token: &str) -> bool {
+        let now = now_secs();
+        match self.access_tokens.get(token) {
+            Some(rec) if rec.expires_at > now => true,
+            Some(_) => {
+                self.access_tokens.remove(token);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn verify_client_credentials(
+        &self,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> Result<(), (&'static str, &'static str)> {
+        let client = self
+            .clients
+            .get(client_id)
+            .ok_or(("invalid_client", "unknown client_id"))?;
+        if let Some(expected) = &client.client_secret {
+            let got = client_secret.unwrap_or("");
+            if !safe_eq(got, expected) {
+                return Err(("invalid_client", "invalid client_secret"));
+            }
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let payload = PersistedState {
+            clients: self.clients.clone(),
+            access_tokens: self.access_tokens.clone(),
+            refresh_tokens: self.refresh_tokens.clone(),
+        };
+        let encoded =
+            serde_json::to_string_pretty(&payload).map_err(|e| format!("serialize oauth: {e}"))?;
+        write_secret_file(&self.state_dir.join("oauth-state.json"), &encoded)
+            .map_err(|e| format!("write oauth-state: {e}"))
+    }
+}
+
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub fn random_token(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    rand::thread_rng().fill_bytes(&mut buf);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+pub fn generate_passcode() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut raw = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut raw);
+    raw.iter()
+        .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char)
+        .collect()
+}
+
+pub fn pkce_s256(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+pub fn safe_eq(a: &str, b: &str) -> bool {
+    let ba = a.as_bytes();
+    let bb = b.as_bytes();
+    if ba.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ba.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_regenerate_passcode_revokes_all_active_tokens() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-oauth-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        let initial_pass = store.passcode().to_string();
+        assert!(store.verify_passcode(&initial_pass));
+
+        let client = store
+            .register_client(
+                "test".into(),
+                vec!["https://example.com/cb".into()],
+                vec!["authorization_code".into()],
+                vec!["code".into()],
+                "none".into(),
+            )
+            .unwrap();
+        let verifier = "verifier-secret-value-1234567890";
+        let code = store.issue_code(
+            client.client_id.clone(),
+            "https://example.com/cb".into(),
+            "mcp:tools".into(),
+            pkce_s256(verifier),
+        );
+        let (access, refresh, _, _) = store
+            .exchange_code(
+                &client.client_id,
+                None,
+                &code,
+                "https://example.com/cb",
+                verifier,
+            )
+            .unwrap();
+        assert!(store.validate_access_token(&access));
+
+        let new_pass = store.regenerate_passcode().unwrap();
+        assert_ne!(new_pass, initial_pass);
+        assert!(!store.validate_access_token(&access));
+        assert!(
+            store
+                .exchange_refresh(&client.client_id, None, &refresh)
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
