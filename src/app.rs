@@ -1,5 +1,6 @@
 use crate::config::{AppConfig, OAuthMode, TargetPreference, starter_servers_json};
 use crate::embedded_icon_png;
+use crate::platform::preflight::shell_quote;
 use crate::platform::{
     CheckStatus, EnvironmentScan, OsCommandRunner, PreflightReport, ResolvedTarget,
     detect_environment, run_preflight,
@@ -30,15 +31,19 @@ enum UiOAuthChoice {
 
 struct SharedBg {
     waker: Option<Waker>,
+    latest_seq: u64,
     scan: Option<EnvironmentScan>,
     preflight: Option<PreflightReport>,
     preflight_busy: bool,
+    async_error: Option<String>,
+    starting_all: bool,
 }
 
 pub struct SupergatewayApp {
     instance: Option<SingleInstance>,
     tray: Option<Tray>,
     tray_tried: bool,
+    opening_window: bool,
     icon_bitmap: Bitmap,
 
     config: AppConfig,
@@ -46,12 +51,16 @@ pub struct SupergatewayApp {
     sg_port_input: String,
     oauth_port_input: String,
     ext_oauth_cmd_input: String,
+    ext_passcode_file_input: String,
 
     scan: EnvironmentScan,
+    /// Index 0 = Auto (follows scan.recommended), 1.. = explicit available_targets[idx - 1]
     selected_target_idx: usize,
     oauth_choice: UiOAuthChoice,
     preflight: Option<PreflightReport>,
     preflight_busy: bool,
+    preflight_stale: bool,
+    next_seq: u64,
 
     stack: Arc<StackController>,
     snapshot: StackSnapshot,
@@ -68,7 +77,10 @@ pub struct SupergatewayApp {
 }
 
 impl SupergatewayApp {
-    pub fn new(instance: Option<SingleInstance>, custom_config_path: Option<PathBuf>) -> Result<Self, String> {
+    pub fn new(
+        instance: Option<SingleInstance>,
+        custom_config_path: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let mut config = AppConfig::load_or_default();
         if let Some(p) = custom_config_path {
             config.config_path = p;
@@ -78,9 +90,12 @@ impl SupergatewayApp {
 
         let bg = Arc::new(Mutex::new(SharedBg {
             waker: None,
+            latest_seq: 0,
             scan: None,
             preflight: None,
             preflight_busy: true,
+            async_error: None,
+            starting_all: false,
         }));
 
         let bg_wake = Arc::clone(&bg);
@@ -90,12 +105,15 @@ impl SupergatewayApp {
             }
         }))?);
 
-        let scan = detect_environment(&config.target);
-        let selected_target_idx = scan
-            .available_targets
-            .iter()
-            .position(|t| *t == scan.recommended)
-            .unwrap_or(0);
+        let initial_target = if cfg!(target_os = "windows") {
+            ResolvedTarget::WindowsNative
+        } else {
+            ResolvedTarget::UnixNative
+        };
+        let scan = EnvironmentScan {
+            available_targets: vec![initial_target.clone()],
+            recommended: initial_target,
+        };
 
         let oauth_choice = match &config.oauth_mode {
             OAuthMode::BuiltIn => UiOAuthChoice::BuiltIn,
@@ -106,25 +124,34 @@ impl SupergatewayApp {
             OAuthMode::External { command } => command.clone(),
             _ => String::new(),
         };
+        let ext_passcode_file_input = config
+            .external_oauth_passcode_file
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
 
         let snapshot = stack.snapshot();
-        let passcode_buf = stack.passcode();
+        let passcode_buf = stack.passcode(&config).unwrap_or_default();
 
         let mut app = Self {
             instance,
             tray: None,
             tray_tried: false,
+            opening_window: false,
             icon_bitmap,
             config_path_input: config.config_path.to_string_lossy().into_owned(),
             sg_port_input: config.supergateway_port.to_string(),
             oauth_port_input: config.oauth_port.to_string(),
             ext_oauth_cmd_input,
+            ext_passcode_file_input,
             config,
             scan,
-            selected_target_idx,
+            selected_target_idx: 0,
             oauth_choice,
             preflight: None,
             preflight_busy: true,
+            preflight_stale: true,
+            next_seq: 0,
             stack,
             snapshot,
             passcode_buf,
@@ -137,34 +164,41 @@ impl SupergatewayApp {
             bg,
         };
 
-        app.trigger_preflight(false);
+        // Initial non-blocking environment scan + preflight
+        app.trigger_preflight(true);
         Ok(app)
     }
 
-    pub fn stop_stack(&self) {
-        self.stack.stop_all();
-    }
-
     fn current_target(&self) -> ResolvedTarget {
+        if self.selected_target_idx == 0 {
+            return self.scan.recommended.clone();
+        }
         self.scan
             .available_targets
-            .get(self.selected_target_idx)
+            .get(self.selected_target_idx - 1)
             .cloned()
             .unwrap_or_else(|| self.scan.recommended.clone())
     }
 
-    fn sync_inputs_to_config(&mut self) {
+    fn sync_inputs_to_config(&mut self, save_to_disk: bool) -> Result<(), String> {
+        let sg_port = self
+            .sg_port_input
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p > 0)
+            .ok_or_else(|| "Supergateway port must be a number between 1 and 65535.".to_string())?;
+        let oauth_port = self
+            .oauth_port_input
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p > 0)
+            .ok_or_else(|| "OAuth proxy port must be a number between 1 and 65535.".to_string())?;
+
         self.config.config_path = PathBuf::from(self.config_path_input.trim());
-        if let Ok(p) = self.sg_port_input.trim().parse::<u16>()
-            && p > 0
-        {
-            self.config.supergateway_port = p;
-        }
-        if let Ok(p) = self.oauth_port_input.trim().parse::<u16>()
-            && p > 0
-        {
-            self.config.oauth_port = p;
-        }
+        self.config.supergateway_port = sg_port;
+        self.config.oauth_port = oauth_port;
         self.config.oauth_mode = match self.oauth_choice {
             UiOAuthChoice::BuiltIn => OAuthMode::BuiltIn,
             UiOAuthChoice::External => OAuthMode::External {
@@ -172,20 +206,42 @@ impl SupergatewayApp {
             },
             UiOAuthChoice::Disabled => OAuthMode::Disabled,
         };
-        self.config.target = match self.current_target() {
-            ResolvedTarget::Wsl { distro, .. } => TargetPreference::Wsl(Some(distro)),
-            _ => TargetPreference::Native,
+        let ext_pass = self.ext_passcode_file_input.trim();
+        self.config.external_oauth_passcode_file = if ext_pass.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(ext_pass))
         };
-        let _ = self.config.save();
+        if self.selected_target_idx == 0 {
+            self.config.target = TargetPreference::Auto;
+        } else {
+            self.config.target = match self.current_target() {
+                ResolvedTarget::Wsl { distro, .. } => TargetPreference::Wsl(Some(distro)),
+                _ => TargetPreference::Native,
+            };
+        }
+        self.passcode_buf = self.stack.passcode(&self.config).unwrap_or_default();
+        if save_to_disk {
+            let _ = self.config.save();
+        }
+        Ok(())
     }
 
     fn trigger_preflight(&mut self, rescan_targets: bool) {
-        self.sync_inputs_to_config();
+        if let Err(err) = self.sync_inputs_to_config(!rescan_targets) {
+            self.last_error = Some(err);
+            return;
+        }
+        self.last_error = None;
+        self.next_seq += 1;
+        let seq = self.next_seq;
         let cfg = self.config.clone();
         let target = self.current_target();
         self.preflight_busy = true;
+        self.preflight_stale = false;
         {
             let mut g = self.bg.lock().unwrap();
+            g.latest_seq = seq;
             g.preflight_busy = true;
         }
         let bg = Arc::clone(&self.bg);
@@ -195,18 +251,23 @@ impl SupergatewayApp {
             } else {
                 None
             };
-            let active_target = scan_opt
-                .as_ref()
-                .map(|s| s.recommended.clone())
-                .unwrap_or(target);
+            let active_target = if matches!(cfg.target, TargetPreference::Auto)
+                && let Some(s) = &scan_opt
+            {
+                s.recommended.clone()
+            } else {
+                target
+            };
             let report = run_preflight(&cfg, &active_target, &OsCommandRunner);
             let waker = {
                 let mut g = bg.lock().unwrap();
-                if let Some(s) = scan_opt {
-                    g.scan = Some(s);
+                if g.latest_seq == seq {
+                    if let Some(s) = scan_opt {
+                        g.scan = Some(s);
+                    }
+                    g.preflight = Some(report);
+                    g.preflight_busy = false;
                 }
-                g.preflight = Some(report);
-                g.preflight_busy = false;
                 g.waker.clone()
             };
             if let Some(w) = waker {
@@ -216,7 +277,8 @@ impl SupergatewayApp {
     }
 
     fn create_starter_config(&mut self) {
-        let os_hint = match self.current_target() {
+        let target = self.current_target();
+        let os_hint = match target {
             ResolvedTarget::WindowsNative => "windows",
             _ => "linux",
         };
@@ -225,11 +287,40 @@ impl SupergatewayApp {
         } else {
             PathBuf::from(self.config_path_input.trim())
         };
-        if let Some(parent) = target_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let content = starter_servers_json(os_hint);
-        match std::fs::write(&target_path, content) {
+        let raw_str = target_path.to_string_lossy();
+
+        let write_res = if let ResolvedTarget::Wsl { distro, .. } = &target
+            && raw_str.starts_with('/')
+        {
+            let q_path = shell_quote(&raw_str);
+            let q_body = shell_quote(&content);
+            let script = format!("mkdir -p \"$(dirname {q_path})\" && printf '%s' {q_body} > {q_path}");
+            let mut cmd = std::process::Command::new("wsl.exe");
+            cmd.args(["-d", distro, "--", "bash", "-lc", &script]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            cmd.output()
+                .map_err(|e| format!("wsl.exe failed: {e}"))
+                .and_then(|o| {
+                    if o.status.success() {
+                        Ok(())
+                    } else {
+                        Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+                    }
+                })
+        } else {
+            if let Some(parent) = target_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&target_path, content)
+                .map_err(|e| format!("Failed to write {}: {e}", target_path.display()))
+        };
+
+        match write_res {
             Ok(()) => {
                 self.config_path_input = target_path.to_string_lossy().into_owned();
                 self.last_error = None;
@@ -237,24 +328,47 @@ impl SupergatewayApp {
                 self.trigger_preflight(false);
             }
             Err(e) => {
-                self.last_error = Some(format!("Failed to write {}: {e}", target_path.display()));
+                self.last_error = Some(e);
             }
         }
     }
 
     fn start_all(&mut self) {
-        self.sync_inputs_to_config();
-        let target = self.current_target();
-        let report = match &self.preflight {
-            Some(r) => r.clone(),
-            None => run_preflight(&self.config, &target, &OsCommandRunner),
-        };
-        if let Err(e) = self.stack.start_all(&self.config, &target, &report) {
-            self.last_error = Some(e);
-        } else {
-            self.last_error = None;
+        if let Err(err) = self.sync_inputs_to_config(true) {
+            self.last_error = Some(err);
+            return;
         }
-        self.snapshot = self.stack.snapshot();
+        if self.bg.lock().unwrap().starting_all {
+            return;
+        }
+        let cfg = self.config.clone();
+        let target = self.current_target();
+        let cached_preflight = if !self.preflight_stale {
+            self.preflight.clone()
+        } else {
+            None
+        };
+        let stack = Arc::clone(&self.stack);
+        let bg = Arc::clone(&self.bg);
+        self.bg.lock().unwrap().starting_all = true;
+        self.last_error = None;
+
+        thread::spawn(move || {
+            let report = cached_preflight
+                .unwrap_or_else(|| run_preflight(&cfg, &target, &OsCommandRunner));
+            let res = stack.start_all(&cfg, &target, &report);
+            let waker = {
+                let mut g = bg.lock().unwrap();
+                g.preflight = Some(report);
+                g.preflight_busy = false;
+                g.starting_all = false;
+                g.async_error = res.err();
+                g.waker.clone()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
     }
 
     fn any_active(&self) -> bool {
@@ -285,6 +399,7 @@ impl SupergatewayApp {
 
     fn build_tray_menu(&self) -> TrayMenu {
         let has_url = !self.snapshot.endpoints.is_empty();
+        let has_pass = self.stack.passcode(&self.config).is_some();
         let toggle_label = if self.any_active() {
             "Stop All"
         } else {
@@ -295,7 +410,7 @@ impl SupergatewayApp {
             .item(TrayItem::new("toggle_all", toggle_label))
             .separator()
             .item(TrayItem::new("copy_url", "Copy MCP URL").disabled(!has_url))
-            .item(TrayItem::new("copy_pass", "Copy OAuth Passcode"))
+            .item(TrayItem::new("copy_pass", "Copy OAuth Passcode").disabled(!has_pass))
             .separator()
             .item(TrayItem::new("quit", "Quit"))
     }
@@ -306,10 +421,15 @@ impl SupergatewayApp {
         };
         let (status_label, _) = self.overall_status();
         let sig = format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
             status_label,
             self.any_active(),
-            self.snapshot.endpoints.first().map(String::as_str).unwrap_or("")
+            self.oauth_choice != UiOAuthChoice::Disabled,
+            self.snapshot
+                .endpoints
+                .first()
+                .map(String::as_str)
+                .unwrap_or("")
         );
         if sig != self.last_tray_signature {
             self.last_tray_signature = sig;
@@ -331,17 +451,43 @@ impl App for SupergatewayApp {
                 g.waker = Some(app.waker());
             }
             if let Some(scan) = g.scan.take() {
-                self.selected_target_idx = scan
-                    .available_targets
-                    .iter()
-                    .position(|t| *t == scan.recommended)
-                    .unwrap_or(0);
+                self.selected_target_idx = match &self.config.target {
+                    TargetPreference::Auto => 0,
+                    TargetPreference::Native => scan
+                        .available_targets
+                        .iter()
+                        .position(|t| {
+                            matches!(t, ResolvedTarget::WindowsNative | ResolvedTarget::UnixNative)
+                        })
+                        .map(|i| i + 1)
+                        .unwrap_or(0),
+                    TargetPreference::Wsl(Some(name)) => scan
+                        .available_targets
+                        .iter()
+                        .position(|t| matches!(t, ResolvedTarget::Wsl { distro, .. } if distro == name))
+                        .map(|i| i + 1)
+                        .unwrap_or(0),
+                    TargetPreference::Wsl(None) => scan
+                        .available_targets
+                        .iter()
+                        .position(|t| matches!(t, ResolvedTarget::Wsl { .. }))
+                        .map(|i| i + 1)
+                        .unwrap_or(0),
+                };
                 self.scan = scan;
             }
             if let Some(rep) = g.preflight.take() {
                 self.preflight = Some(rep);
+                self.preflight_stale = false;
             }
-            self.preflight_busy = g.preflight_busy;
+            if let Some(err) = g.async_error.take() {
+                self.last_error = Some(err);
+            }
+            self.preflight_busy = g.preflight_busy || g.starting_all;
+        }
+
+        if !app.windows().is_empty() {
+            self.opening_window = false;
         }
 
         if let Some(inst) = &self.instance {
@@ -351,6 +497,7 @@ impl App for SupergatewayApp {
                 activated = true;
             }
             if activated {
+                self.opening_window = true;
                 app.open_window(Window::MAIN, main_window_options(self.icon_bitmap.clone()));
                 app.focus_window(Window::MAIN);
             }
@@ -365,6 +512,7 @@ impl App for SupergatewayApp {
                 }
                 Err(err) => {
                     self.toast_msg = Some(format!("System tray unavailable ({err})"));
+                    self.opening_window = true;
                     app.open_window(Window::MAIN, main_window_options(self.icon_bitmap.clone()));
                 }
             }
@@ -373,7 +521,7 @@ impl App for SupergatewayApp {
         self.snapshot = self.stack.snapshot();
         self.sync_tray();
 
-        if self.tray.is_none() && app.windows().is_empty() {
+        if self.tray.is_none() && !self.opening_window && app.windows().is_empty() {
             self.stack.stop_all();
             app.quit();
             return;
@@ -403,14 +551,28 @@ impl App for SupergatewayApp {
                 }
                 TrayEvent::Menu(id) if id == "copy_url" => {
                     if let Some(url) = self.snapshot.endpoints.first().cloned() {
-                        copy_fallback_if_hidden(app, &url, &mut self.pending_copy);
+                        copy_fallback_if_hidden(
+                            app,
+                            &url,
+                            &mut self.pending_copy,
+                            &mut self.opening_window,
+                            &self.icon_bitmap,
+                        );
                     }
                 }
                 TrayEvent::Menu(id) if id == "copy_pass" => {
-                    let pass = self.stack.passcode();
-                    copy_fallback_if_hidden(app, &pass, &mut self.pending_copy);
+                    if let Some(pass) = self.stack.passcode(&self.config) {
+                        copy_fallback_if_hidden(
+                            app,
+                            &pass,
+                            &mut self.pending_copy,
+                            &mut self.opening_window,
+                            &self.icon_bitmap,
+                        );
+                    }
                 }
                 TrayEvent::Clicked | TrayEvent::Menu(_) => {
+                    self.opening_window = true;
                     app.open_window(Window::MAIN, main_window_options(self.icon_bitmap.clone()));
                     app.focus_window(Window::MAIN);
                 }
@@ -453,43 +615,48 @@ impl App for SupergatewayApp {
                     }
                 });
 
-                if let Some(err) = self.last_error.clone() {
-                    if ui.alert(&err).danger().closable().closed() {
-                        self.last_error = None;
-                    }
-                } else if let Some(msg) = self.toast_msg.clone() {
-                    if ui.alert(&msg).closable().closed() {
-                        self.toast_msg = None;
-                    }
+                if let Some(err) = self.last_error.clone()
+                    && ui.alert(&err).danger().closable().closed()
+                {
+                    self.last_error = None;
+                } else if let Some(msg) = self.toast_msg.clone()
+                    && ui.alert(&msg).closable().closed()
+                {
+                    self.toast_msg = None;
                 }
 
                 // Target & Config Card
                 ui.card().w_fill().p(12).gap(10).children(|ui| {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text("Environment").font_semibold();
+                        if self.preflight_stale && !self.preflight_busy {
+                            ui.badge("Stale").tone(cpui::Tone::Warning);
+                        }
                         ui.spacer();
                         if ui.button("Re-check").icon(IconName::Refresh).small().outline().clicked() {
                             self.trigger_preflight(true);
                         }
                     });
 
-                    let options: Vec<(usize, String)> = self
-                        .scan
-                        .available_targets
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| (i, t.label()))
-                        .collect();
+                    let mut options = vec![(0usize, format!("Auto ({})", self.scan.recommended.label()))];
+                    for (i, t) in self.scan.available_targets.iter().enumerate() {
+                        options.push((i + 1, t.label()));
+                    }
                     if ui.select(&mut self.selected_target_idx, &options).w_fill().changed() {
                         self.trigger_preflight(false);
                     }
 
                     ui.row().w_fill().gap(6).items_center().children(|ui| {
-                        ui.text_input(&mut self.config_path_input)
+                        if ui
+                            .text_input(&mut self.config_path_input)
                             .placeholder("Path to servers.json")
                             .small()
                             .mono()
-                            .w_fill();
+                            .w_fill()
+                            .changed()
+                        {
+                            self.preflight_stale = true;
+                        }
                         if ui.button("Browse").small().outline().clicked() {
                             ui.show_file_dialog(
                                 "servers_json",
@@ -498,7 +665,7 @@ impl App for SupergatewayApp {
                                     .filter("JSON / JSONC", &["json", "jsonc"]),
                             );
                         }
-                        if ui.button("Starter").small().ghost().clicked() {
+                        if ui.button("Create Starter").small().ghost().clicked() {
                             self.create_starter_config();
                         }
                     });
@@ -510,30 +677,49 @@ impl App for SupergatewayApp {
                             (UiOAuthChoice::Disabled, "No OAuth"),
                         ];
                         if ui.select(&mut self.oauth_choice, &oauth_opts).small().changed() {
-                            self.sync_inputs_to_config();
+                            self.preflight_stale = true;
+                            let _ = self.sync_inputs_to_config(true);
                         }
                         ui.text("SG:").text_sm().muted();
-                        ui.text_input(&mut self.sg_port_input).small().mono().w(62);
+                        if ui.text_input(&mut self.sg_port_input).small().mono().w(62).changed() {
+                            self.preflight_stale = true;
+                        }
                         ui.text("OAuth:").text_sm().muted();
-                        ui.text_input(&mut self.oauth_port_input).small().mono().w(62);
+                        if ui.text_input(&mut self.oauth_port_input).small().mono().w(62).changed() {
+                            self.preflight_stale = true;
+                        }
                     });
 
                     if self.oauth_choice == UiOAuthChoice::External {
-                        ui.text_input(&mut self.ext_oauth_cmd_input)
+                        if ui
+                            .text_input(&mut self.ext_oauth_cmd_input)
                             .placeholder("External OAuth command (uses SUPERGATEWAY_* env vars)")
                             .small()
                             .mono()
-                            .w_fill();
-                    } else if self.oauth_choice == UiOAuthChoice::Disabled {
+                            .w_fill()
+                            .changed()
+                        {
+                            let _ = self.sync_inputs_to_config(true);
+                        }
                         if ui
+                            .text_input(&mut self.ext_passcode_file_input)
+                            .placeholder("Optional passcode file path (SUPERGATEWAY_PASSCODE_FILE)")
+                            .small()
+                            .mono()
+                            .w_fill()
+                            .changed()
+                        {
+                            let _ = self.sync_inputs_to_config(true);
+                        }
+                    } else if self.oauth_choice == UiOAuthChoice::Disabled
+                        && ui
                             .switch(
                                 &mut self.config.allow_unauthenticated_tunnel,
                                 "Allow unauthenticated public tunnel (unsafe for shell tools)",
                             )
                             .changed()
-                        {
-                            let _ = self.config.save();
-                        }
+                    {
+                        let _ = self.config.save();
                     }
                 });
 
@@ -573,7 +759,11 @@ impl App for SupergatewayApp {
                 ui.card().w_fill().p(12).gap(8).children(|ui| {
                     ui.text("Services").font_semibold();
                     let target = self.current_target();
-                    let preflight = self.preflight.clone();
+                    let preflight = if !self.preflight_stale {
+                        self.preflight.clone()
+                    } else {
+                        None
+                    };
                     let sg_port = self.config.supergateway_port;
                     let oauth_port = self.config.oauth_port;
 
@@ -646,7 +836,7 @@ impl App for SupergatewayApp {
                                 .ghost()
                                 .clicked()
                             {
-                                match self.stack.regenerate_passcode() {
+                                match self.stack.regenerate_passcode(&self.config) {
                                     Ok(next) => {
                                         self.passcode_buf = next;
                                         self.toast_msg =
@@ -675,7 +865,7 @@ impl App for SupergatewayApp {
                                 let all_text: String = self
                                     .filtered_logs()
                                     .into_iter()
-                                    .map(|l| format!("[{}] {}: {}", l.timestamp, l.service.label(), l.line))
+                                    .map(|l| format!("[{}] [{}] {}", l.timestamp, l.service.label(), l.line))
                                     .collect::<Vec<_>>()
                                     .join("\n");
                                 ui.copy_text(&all_text);
@@ -743,7 +933,10 @@ impl SupergatewayApp {
                     self.stack.stop_service(id);
                 }
             } else if ui.button("Start").small().outline().clicked() {
-                self.sync_inputs_to_config();
+                if let Err(err) = self.sync_inputs_to_config(true) {
+                    self.last_error = Some(err);
+                    return;
+                }
                 let rep = preflight
                     .cloned()
                     .unwrap_or_else(|| run_preflight(&self.config, target, &OsCommandRunner));
@@ -778,7 +971,13 @@ pub fn main_window_options(icon: Bitmap) -> Options {
         .icon(icon)
 }
 
-fn copy_fallback_if_hidden(app: &AppControl<'_>, text: &str, pending: &mut Option<String>) {
+fn copy_fallback_if_hidden(
+    app: &mut AppControl<'_>,
+    text: &str,
+    pending: &mut Option<String>,
+    opening_window: &mut bool,
+    icon: &Bitmap,
+) {
     if !app.windows().is_empty() {
         *pending = Some(text.to_string());
         return;
@@ -796,9 +995,35 @@ fn copy_fallback_if_hidden(app: &AppControl<'_>, text: &str, pending: &mut Optio
         {
             let _ = stdin.write_all(text.as_bytes());
         }
+        let _ = (pending, opening_window, icon);
     }
     #[cfg(not(windows))]
     {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+            ("pbcopy", &[]),
+        ];
+        for (prog, args) in candidates {
+            if let Ok(mut child) = Command::new(prog)
+                .args(*args)
+                .stdin(Stdio::piped())
+                .spawn()
+                && let Some(mut stdin) = child.stdin.take()
+                && stdin.write_all(text.as_bytes()).is_ok()
+            {
+                drop(stdin);
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return;
+                }
+            }
+        }
+        // Fallback: briefly open main window so cpui::Ui::copy_text handles clipboard
         *pending = Some(text.to_string());
+        *opening_window = true;
+        app.open_window(Window::MAIN, main_window_options(icon.clone()));
     }
 }

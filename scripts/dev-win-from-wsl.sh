@@ -15,7 +15,7 @@ STAGE_EXE="$WSL_STAGE_DIR/supergateway-tray-dev.exe"
 WIN_STAGE_EXE="${WIN_LOCALAPPDATA}\\Temp\\supergateway-tray-dev.exe"
 
 fingerprint() {
-  find src assets Cargo.toml -type f 2>/dev/null | sort | xargs sha256sum 2>/dev/null | sha256sum | awk '{print $1}'
+  find src assets Cargo.toml Cargo.lock -type f 2>/dev/null | sort | xargs sha256sum 2>/dev/null | sha256sum | awk '{print $1}'
 }
 
 build_and_launch() {
@@ -31,7 +31,8 @@ build_and_launch() {
   taskkill.exe /IM supergateway-tray-dev.exe /F >/dev/null 2>&1 || true
   sleep 0.3
   cp target/x86_64-pc-windows-msvc/debug/supergateway-tray.exe "$STAGE_EXE"
-  powershell.exe -NoProfile -NonInteractive -Command "Start-Process -FilePath '$WIN_STAGE_EXE'" >/dev/null
+  local ps_escaped="${WIN_STAGE_EXE//\'/\'\'}"
+  powershell.exe -NoProfile -NonInteractive -Command "Start-Process -FilePath '$ps_escaped'" >/dev/null
   echo "[dev] Launched $WIN_STAGE_EXE"
 }
 

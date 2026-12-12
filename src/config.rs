@@ -3,32 +3,22 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "distro", rename_all = "snake_case")]
 pub enum TargetPreference {
+    #[default]
     Auto,
     Native,
     Wsl(Option<String>),
 }
 
-impl Default for TargetPreference {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum OAuthMode {
+    #[default]
     BuiltIn,
     External { command: String },
     Disabled,
-}
-
-impl Default for OAuthMode {
-    fn default() -> Self {
-        Self::BuiltIn
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,15 +117,16 @@ pub fn strip_jsonc_comments_and_trailing_commas(raw: &str) -> String {
     while i < bytes.len() {
         let ch = bytes[i] as char;
         if in_string {
-            no_comments.push(ch);
+            let next_char = raw[i..].chars().next().unwrap();
+            no_comments.push(next_char);
             if escape {
                 escape = false;
-            } else if ch == '\\' {
+            } else if next_char == '\\' {
                 escape = true;
-            } else if ch == '"' {
+            } else if next_char == '"' {
                 in_string = false;
             }
-            i += 1;
+            i += next_char.len_utf8();
             continue;
         }
 
@@ -171,15 +162,16 @@ pub fn strip_jsonc_comments_and_trailing_commas(raw: &str) -> String {
     while j < nb.len() {
         let ch = nb[j] as char;
         if in_string {
-            out.push(ch);
+            let next_char = no_comments[j..].chars().next().unwrap();
+            out.push(next_char);
             if escape {
                 escape = false;
-            } else if ch == '\\' {
+            } else if next_char == '\\' {
                 escape = true;
-            } else if ch == '"' {
+            } else if next_char == '"' {
                 in_string = false;
             }
-            j += 1;
+            j += next_char.len_utf8();
             continue;
         }
         if ch == '"' {
@@ -415,5 +407,26 @@ mod tests {
         let parsed = parse_servers_json(&raw).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].route_path, "/mcp");
+    }
+
+    #[test]
+    fn test_parse_servers_json_preserves_utf8_in_strings() {
+        let raw = r#"{
+          // Unicode in description & name should not be mangled
+          "outputTransport": "streamableHttp",
+          "mcpServers": {
+            "café-🚀": {
+              "path": "/cafe",
+              "command": "echo",
+              "args": ["halo — dunia 日本語",],
+            }
+          }
+        }"#;
+        let cleaned = strip_jsonc_comments_and_trailing_commas(raw);
+        assert!(cleaned.contains("café-🚀"));
+        assert!(cleaned.contains("halo — dunia 日本語"));
+        let parsed = parse_servers_json(raw).unwrap();
+        assert_eq!(parsed[0].name, "café-🚀");
+        assert_eq!(parsed[0].route_path, "/cafe/mcp");
     }
 }

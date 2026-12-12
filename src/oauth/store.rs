@@ -12,6 +12,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ACCESS_TTL_SECS: u64 = 24 * 60 * 60;
 const REFRESH_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 const CODE_TTL_SECS: u64 = 5 * 60;
+const MAX_CLIENTS: usize = 64;
+
+#[derive(Debug, Clone)]
+pub struct CsrfBinding {
+    pub expires_at: u64,
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub code_challenge: String,
+    pub code_challenge_method: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OAuthClient {
@@ -56,7 +66,7 @@ pub struct OAuthStore {
     passcode: String,
     clients: HashMap<String, OAuthClient>,
     codes: HashMap<String, AuthCodeRecord>,
-    csrf: HashMap<String, u64>,
+    csrf: HashMap<String, CsrfBinding>,
     access_tokens: HashMap<String, TokenRecord>,
     refresh_tokens: HashMap<String, TokenRecord>,
 }
@@ -130,6 +140,18 @@ impl OAuthStore {
         if redirect_uris.is_empty() {
             return Err("redirect_uris required".into());
         }
+        for uri in &redirect_uris {
+            validate_redirect_uri(uri)?;
+        }
+        if self.clients.len() >= MAX_CLIENTS
+            && let Some(oldest_id) = self
+                .clients
+                .iter()
+                .min_by_key(|(_, c)| c.client_id_issued_at)
+                .map(|(id, _)| id.clone())
+        {
+            self.clients.remove(&oldest_id);
+        }
         let client_id = format!("sg_{}", random_token(16));
         let client_secret = if auth_method == "none" {
             None
@@ -156,17 +178,45 @@ impl OAuthStore {
         self.clients.get(client_id)
     }
 
-    pub fn issue_csrf(&mut self) -> String {
+    pub fn issue_csrf(
+        &mut self,
+        client_id: &str,
+        redirect_uri: &str,
+        code_challenge: &str,
+        code_challenge_method: &str,
+    ) -> String {
         let now = now_secs();
-        self.csrf.retain(|_, exp| *exp > now);
+        self.csrf.retain(|_, b| b.expires_at > now);
         let tok = random_token(16);
-        self.csrf.insert(tok.clone(), now + CODE_TTL_SECS);
+        self.csrf.insert(
+            tok.clone(),
+            CsrfBinding {
+                expires_at: now + CODE_TTL_SECS,
+                client_id: client_id.to_string(),
+                redirect_uri: redirect_uri.to_string(),
+                code_challenge: code_challenge.to_string(),
+                code_challenge_method: code_challenge_method.to_string(),
+            },
+        );
         tok
     }
 
-    pub fn consume_csrf(&mut self, token: &str) -> bool {
+    pub fn consume_csrf(
+        &mut self,
+        token: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        code_challenge: &str,
+        code_challenge_method: &str,
+    ) -> bool {
         let now = now_secs();
-        self.csrf.remove(token).is_some_and(|exp| exp > now)
+        self.csrf.remove(token).is_some_and(|b| {
+            b.expires_at > now
+                && b.client_id == client_id
+                && b.redirect_uri == redirect_uri
+                && b.code_challenge == code_challenge
+                && b.code_challenge_method == code_challenge_method
+        })
     }
 
     pub fn verify_passcode(&self, candidate: &str) -> bool {
@@ -180,6 +230,8 @@ impl OAuthStore {
         scope: String,
         code_challenge: String,
     ) -> String {
+        let now = now_secs();
+        self.codes.retain(|_, rec| rec.expires_at > now);
         let code = random_token(24);
         self.codes.insert(
             code.clone(),
@@ -188,7 +240,7 @@ impl OAuthStore {
                 redirect_uri,
                 scope,
                 code_challenge,
-                expires_at: now_secs() + CODE_TTL_SECS,
+                expires_at: now + CODE_TTL_SECS,
             },
         );
         code
@@ -311,6 +363,35 @@ impl OAuthStore {
     }
 }
 
+pub fn validate_redirect_uri(uri: &str) -> Result<(), String> {
+    if uri.is_empty() || uri.len() > 2048 || uri.chars().any(|c| c.is_control()) {
+        return Err("redirect_uri contains invalid characters or length".into());
+    }
+    let Some((scheme, rest)) = uri.split_once("://") else {
+        return Err("redirect_uri must include scheme://".into());
+    };
+    let lower = scheme.to_ascii_lowercase();
+    if matches!(lower.as_str(), "javascript" | "data" | "vbscript" | "file") {
+        return Err("forbidden redirect_uri scheme".into());
+    }
+    if lower == "http" {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = authority
+            .strip_prefix('[')
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_else(|| authority.split(':').next().unwrap_or(""));
+        if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+            return Err("http redirect_uri is only allowed for loopback hosts".into());
+        }
+    } else if lower != "https"
+        && (!lower.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            || rest.is_empty())
+    {
+        return Err("invalid redirect_uri scheme".into());
+    }
+    Ok(())
+}
+
 pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -399,5 +480,14 @@ mod tests {
                 .is_err()
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_validate_redirect_uri_rejects_crlf_and_unsafe_schemes() {
+        assert!(validate_redirect_uri("https://chatgpt.com/connector_platform_oauth_redirect").is_ok());
+        assert!(validate_redirect_uri("http://127.0.0.1:8080/cb").is_ok());
+        assert!(validate_redirect_uri("https://example.com/cb\r\nX-Inject: 1").is_err());
+        assert!(validate_redirect_uri("javascript:alert(1)").is_err());
+        assert!(validate_redirect_uri("http://evil.example.com/cb").is_err());
     }
 }

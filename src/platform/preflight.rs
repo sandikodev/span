@@ -300,6 +300,43 @@ pub fn run_preflight(
                                 remediation: Some("Fix the config error reported by `supergateway --checkConfig`.".into()),
                             });
                         }
+                    } else {
+                        items.push(PreflightItem {
+                            name: "servers.json".into(),
+                            status: CheckStatus::Warning,
+                            detail: format!(
+                                "JSONC syntax OK ({} endpoint{}); skipped --checkConfig because supergateway is missing",
+                                endpoints.len(),
+                                if endpoints.len() == 1 { "" } else { "s" }
+                            ),
+                            remediation: None,
+                        });
+                    }
+                    let cleaned = crate::config::strip_jsonc_comments_and_trailing_commas(&raw);
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned)
+                        && let Some(obj) = val.as_object()
+                    {
+                        if let Some(h) = obj.get("host").and_then(serde_json::Value::as_str)
+                            && h != "127.0.0.1"
+                            && h != "::1"
+                        {
+                            items.push(PreflightItem {
+                                name: "Config host override".into(),
+                                status: CheckStatus::Warning,
+                                detail: format!("servers.json sets host \"{h}\"; Tray overrides to --host 127.0.0.1"),
+                                remediation: None,
+                            });
+                        }
+                        if let Some(p) = obj.get("port").and_then(serde_json::Value::as_u64)
+                            && p != u64::from(cfg.supergateway_port)
+                        {
+                            items.push(PreflightItem {
+                                name: "Config port override".into(),
+                                status: CheckStatus::Warning,
+                                detail: format!("servers.json sets port {p}; Tray overrides to --port {}", cfg.supergateway_port),
+                                remediation: None,
+                            });
+                        }
                     }
                 }
                 Err(e) => {
@@ -359,7 +396,17 @@ pub fn run_preflight(
     }
 
     if !matches!(cfg.oauth_mode, OAuthMode::Disabled) {
-        if runner.is_port_free(cfg.oauth_port) {
+        if cfg.oauth_port == cfg.supergateway_port {
+            items.push(PreflightItem {
+                name: format!("Port {}", cfg.oauth_port),
+                status: CheckStatus::Error,
+                detail: format!(
+                    "OAuth proxy port {} collides with Supergateway port",
+                    cfg.oauth_port
+                ),
+                remediation: Some("Use distinct ports for Supergateway and OAuth proxy.".into()),
+            });
+        } else if runner.is_port_free(cfg.oauth_port) {
             items.push(PreflightItem {
                 name: format!("Port {}", cfg.oauth_port),
                 status: CheckStatus::Ok,
@@ -508,5 +555,25 @@ mod tests {
         let cfg_item = report.items.iter().find(|i| i.name == "servers.json").unwrap();
         assert_eq!(cfg_item.status, CheckStatus::Error);
         assert!(cfg_item.detail.contains("port invalid"));
+    }
+
+    #[test]
+    fn test_preflight_flags_port_collision_and_non_loopback_host_warning() {
+        let mut cmds = HashMap::new();
+        cmds.insert(("unix".into(), "bun --version".into()), CmdResult { ok: true, stdout: "1.3.0".into(), stderr: "".into() });
+        cmds.insert(("unix".into(), "supergateway --version".into()), CmdResult { ok: true, stdout: "4.5.0".into(), stderr: "".into() });
+        cmds.insert(("unix".into(), "cloudflared --version".into()), CmdResult { ok: true, stdout: "2026.12.0".into(), stderr: "".into() });
+        cmds.insert(("unix".into(), "supergateway --config /tmp/servers.json --checkConfig".into()), CmdResult { ok: true, stdout: "valid".into(), stderr: "".into() });
+        let mut files = HashMap::new();
+        files.insert(PathBuf::from("/tmp/servers.json"), r#"{"host":"0.0.0.0","port":9000,"outputTransport":"streamableHttp","mcpServers":{"a":{"path":"/","command":"echo"}}}"#.into());
+
+        let mut cfg = base_cfg();
+        cfg.supergateway_port = 8000;
+        cfg.oauth_port = 8000;
+        let runner = FakeRunner { cmds, files, free_ports: vec![8000], reachable_ports: vec![] };
+        let report = run_preflight(&cfg, &ResolvedTarget::UnixNative, &runner);
+        assert!(report.has_errors());
+        assert!(report.items.iter().any(|i| i.name == "Config host override" && i.status == CheckStatus::Warning));
+        assert!(report.items.iter().any(|i| i.name == "Config port override" && i.status == CheckStatus::Warning));
     }
 }

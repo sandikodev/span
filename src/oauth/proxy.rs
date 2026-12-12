@@ -7,8 +7,8 @@ use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
 use hyper::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    ACCESS_CONTROL_EXPOSE_HEADERS, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, LOCATION,
-    WWW_AUTHENTICATE,
+    ACCESS_CONTROL_EXPOSE_HEADERS, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, HOST,
+    HeaderValue, LOCATION, UPGRADE, WWW_AUTHENTICATE,
 };
 use hyper::server::conn::http1 as server_http1;
 use hyper::service::service_fn;
@@ -20,6 +20,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
+
+const MAX_OAUTH_BODY_BYTES: usize = 64 * 1024;
 
 type BoxRespBody = BoxBody<Bytes, hyper::Error>;
 
@@ -74,6 +76,7 @@ pub async fn start_oauth_proxy(
                         });
                         let _ = server_http1::Builder::new()
                             .serve_connection(io, svc)
+                            .with_upgrades()
                             .await;
                     });
                 }
@@ -123,7 +126,9 @@ async fn handle_request(
 
     if method == Method::GET
         && (path == "/.well-known/oauth-authorization-server"
-            || path == "/.well-known/openid-configuration")
+            || path.starts_with("/.well-known/oauth-authorization-server/")
+            || path == "/.well-known/openid-configuration"
+            || path.starts_with("/.well-known/openid-configuration/"))
     {
         return Ok(json_response(
             StatusCode::OK,
@@ -143,12 +148,12 @@ async fn handle_request(
     }
 
     if method == Method::POST && path == "/oauth/register" {
-        let body_bytes = match req.into_body().collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
+        let body_bytes = match read_limited_body(req.into_body(), MAX_OAUTH_BODY_BYTES).await {
+            Ok(c) => c,
+            Err(status) => {
                 return Ok(json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({"error": "invalid_request"}),
+                    status,
+                    json!({"error": "invalid_request", "error_description": "request body invalid or too large"}),
                 ));
             }
         };
@@ -235,7 +240,7 @@ async fn handle_request(
             );
             return Ok(redirect_response(&loc));
         }
-        let csrf = guard.issue_csrf();
+        let csrf = guard.issue_csrf(&client_id, &redirect_uri, &code_challenge, &code_challenge_method);
         let html = render_authorize_html(
             &client.client_name,
             &client_id,
@@ -251,13 +256,10 @@ async fn handle_request(
     }
 
     if method == Method::POST && path == "/oauth/authorize" {
-        let body_bytes = match req.into_body().collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
-                return Ok(html_response(
-                    StatusCode::BAD_REQUEST,
-                    "<h1>Invalid form body</h1>",
-                ));
+        let body_bytes = match read_limited_body(req.into_body(), MAX_OAUTH_BODY_BYTES).await {
+            Ok(c) => c,
+            Err(status) => {
+                return Ok(html_response(status, "<h1>Request body invalid or too large</h1>"));
             }
         };
         let form = parse_query(&String::from_utf8_lossy(&body_bytes));
@@ -283,14 +285,29 @@ async fn handle_request(
                 "<h1>Invalid client_id</h1>",
             ));
         };
-        if !client.redirect_uris.contains(&redirect_uri) || !guard.consume_csrf(&csrf) {
+        if !client.redirect_uris.contains(&redirect_uri)
+            || code_challenge.is_empty()
+            || code_challenge_method != "S256"
+            || !guard.consume_csrf(
+                &csrf,
+                &client_id,
+                &redirect_uri,
+                &code_challenge,
+                &code_challenge_method,
+            )
+        {
             return Ok(html_response(
                 StatusCode::BAD_REQUEST,
                 "<h1>Invalid or expired authorization request</h1>",
             ));
         }
         if !guard.verify_passcode(&entered) {
-            let next_csrf = guard.issue_csrf();
+            let next_csrf = guard.issue_csrf(
+                &client_id,
+                &redirect_uri,
+                &code_challenge,
+                &code_challenge_method,
+            );
             let html = render_authorize_html(
                 &client.client_name,
                 &client_id,
@@ -322,12 +339,12 @@ async fn handle_request(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let body_bytes = match req.into_body().collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
+        let body_bytes = match read_limited_body(req.into_body(), MAX_OAUTH_BODY_BYTES).await {
+            Ok(c) => c,
+            Err(status) => {
                 return Ok(json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({"error": "invalid_request"}),
+                    status,
+                    json!({"error": "invalid_request", "error_description": "request body invalid or too large"}),
                 ));
             }
         };
@@ -485,8 +502,33 @@ async fn forward_to_upstream(
         headers.remove(AUTHORIZATION);
     }
 
+    let is_upgrade = req
+        .headers()
+        .get(CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("upgrade"))
+        && req.headers().get(UPGRADE).is_some();
+
+    let client_upgrade = if is_upgrade {
+        Some(hyper::upgrade::on(&mut req))
+    } else {
+        None
+    };
+
     match sender.send_request(req).await {
         Ok(mut upstream_res) => {
+            if upstream_res.status() == StatusCode::SWITCHING_PROTOCOLS
+                && let Some(client_upg) = client_upgrade
+            {
+                let upstream_upg = hyper::upgrade::on(&mut upstream_res);
+                tokio::spawn(async move {
+                    if let (Ok(c_io), Ok(u_io)) = (client_upg.await, upstream_upg.await) {
+                        let mut c_io = TokioIo::new(c_io);
+                        let mut u_io = TokioIo::new(u_io);
+                        let _ = tokio::io::copy_bidirectional(&mut c_io, &mut u_io).await;
+                    }
+                });
+            }
             let res_headers = upstream_res.headers_mut();
             res_headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
             res_headers.insert(ACCESS_CONTROL_EXPOSE_HEADERS, "Mcp-Session-Id".parse().unwrap());
@@ -568,11 +610,31 @@ fn html_response(status: StatusCode, html: &str) -> Response<BoxRespBody> {
 }
 
 fn redirect_response(location: &str) -> Response<BoxRespBody> {
-    Response::builder()
-        .status(StatusCode::FOUND)
-        .header(LOCATION, location)
-        .body(empty_body())
-        .unwrap()
+    match HeaderValue::try_from(location) {
+        Ok(val) => Response::builder()
+            .status(StatusCode::FOUND)
+            .header(LOCATION, val)
+            .body(empty_body())
+            .unwrap(),
+        Err(_) => json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "invalid_request", "error_description": "Invalid redirect_uri header"}),
+        ),
+    }
+}
+
+async fn read_limited_body(mut body: Incoming, max_bytes: usize) -> Result<Bytes, StatusCode> {
+    let mut buf = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|_| StatusCode::BAD_REQUEST)?;
+        if let Ok(data) = frame.into_data() {
+            if buf.len().saturating_add(data.len()) > max_bytes {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            buf.extend_from_slice(&data);
+        }
+    }
+    Ok(Bytes::from(buf))
 }
 
 fn empty_body() -> BoxRespBody {
@@ -879,6 +941,38 @@ mod tests {
         assert!(mcp_res.starts_with("HTTP/1.1 200"), "got: {mcp_res}");
         assert!(mcp_res.contains("{\"step\":1}"), "got: {mcp_res}");
         assert!(mcp_res.contains("{\"step\":2}"), "got: {mcp_res}");
+
+        proxy.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_oauth_rejects_invalid_redirect_uri_and_oversized_body() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-proxy-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Mutex::new(OAuthStore::load_or_init(&dir).unwrap()));
+        let mut proxy = start_oauth_proxy(0, 1, "k".into(), Arc::clone(&store))
+            .await
+            .unwrap();
+        let port = proxy.listen_addr.port();
+
+        let bad_reg = r#"{"client_name":"evil","redirect_uris":["https://example.com/cb\r\nEvil: 1"]}"#;
+        let bad_req = format!(
+            "POST /oauth/register HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            bad_reg.len(),
+            bad_reg
+        );
+        let bad_res = raw_http(port, &bad_req).await;
+        assert!(bad_res.starts_with("HTTP/1.1 400"), "got: {bad_res}");
+
+        let huge = "a".repeat(70 * 1024);
+        let huge_req = format!(
+            "POST /oauth/register HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            huge.len(),
+            huge
+        );
+        let huge_res = raw_http(port, &huge_req).await;
+        assert!(huge_res.starts_with("HTTP/1.1 413"), "got: {huge_res}");
 
         proxy.stop();
         let _ = std::fs::remove_dir_all(&dir);

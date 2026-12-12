@@ -1,14 +1,16 @@
 use crate::config::{AppConfig, OAuthMode, default_app_dir, write_secret_file};
+use crate::oauth::store::generate_passcode;
 use crate::oauth::{OAuthStore, ProxyHandle, start_oauth_proxy};
-use crate::platform::detect::windows_path_to_wsl;
-use crate::platform::preflight::{PreflightReport, TargetEnv};
 use crate::platform::ResolvedTarget;
+use crate::platform::detect::{check_tcp_reachable, windows_path_to_wsl};
+use crate::platform::preflight::{PreflightReport, TargetEnv, shell_quote};
 use crate::supervisor::process::{CommandSpec, ManagedProcess};
 use rand::RngCore;
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_LOGS: usize = 500;
 
@@ -80,10 +82,12 @@ struct StackInner {
     tunnel_proc: Option<ManagedProcess>,
     tunnel_url: Option<String>,
     route_paths: Vec<String>,
-    logs: VecDeque<LogEntry>,
+    oauth_mode_enabled: bool,
     allow_unauthenticated_tunnel: bool,
     internal_api_key: String,
-    internal_key_path: std::path::PathBuf,
+    internal_key_path: PathBuf,
+    wsl_staged_key_path: Option<String>,
+    logs: VecDeque<LogEntry>,
 }
 
 pub struct StackController {
@@ -119,10 +123,12 @@ impl StackController {
                 tunnel_proc: None,
                 tunnel_url: None,
                 route_paths: vec!["/mcp".to_string()],
-                logs: VecDeque::with_capacity(MAX_LOGS),
+                oauth_mode_enabled: true,
                 allow_unauthenticated_tunnel: false,
                 internal_api_key,
                 internal_key_path: key_path,
+                wsl_staged_key_path: None,
+                logs: VecDeque::with_capacity(MAX_LOGS),
             })),
             runtime: Arc::new(runtime),
             oauth_store: Arc::new(Mutex::new(store)),
@@ -156,18 +162,46 @@ impl StackController {
         }
     }
 
-    pub fn passcode(&self) -> String {
-        self.oauth_store.lock().unwrap().passcode().to_string()
+    pub fn passcode(&self, cfg: &AppConfig) -> Option<String> {
+        match &cfg.oauth_mode {
+            OAuthMode::BuiltIn => Some(self.oauth_store.lock().unwrap().passcode().to_string()),
+            OAuthMode::External { .. } => cfg
+                .external_oauth_passcode_file
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            OAuthMode::Disabled => None,
+        }
     }
 
-    pub fn regenerate_passcode(&self) -> Result<String, String> {
-        let next = self.oauth_store.lock().unwrap().regenerate_passcode()?;
-        self.push_log(
-            ServiceId::OAuthProxy,
-            false,
-            "Rotated OAuth passcode and revoked all active tokens.".into(),
-        );
-        Ok(next)
+    pub fn regenerate_passcode(&self, cfg: &AppConfig) -> Result<String, String> {
+        match &cfg.oauth_mode {
+            OAuthMode::BuiltIn => {
+                let next = self.oauth_store.lock().unwrap().regenerate_passcode()?;
+                self.push_log(
+                    ServiceId::OAuthProxy,
+                    false,
+                    "Rotated OAuth passcode and revoked all active tokens.".into(),
+                );
+                Ok(next)
+            }
+            OAuthMode::External { .. } => {
+                let Some(path) = &cfg.external_oauth_passcode_file else {
+                    return Err("No external_oauth_passcode_file configured.".into());
+                };
+                let fresh = generate_passcode();
+                write_secret_file(path, &format!("{fresh}\n"))
+                    .map_err(|e| format!("write {}: {e}", path.display()))?;
+                self.push_log(
+                    ServiceId::OAuthProxy,
+                    false,
+                    "Rotated external OAuth passcode file.".into(),
+                );
+                Ok(fresh)
+            }
+            OAuthMode::Disabled => Err("OAuth is disabled.".into()),
+        }
     }
 
     pub fn clear_logs(&self) {
@@ -184,11 +218,20 @@ impl StackController {
         if preflight.has_errors() {
             return Err("Preflight checks have errors; fix them before starting.".into());
         }
-        self.start_service(ServiceId::Supergateway, cfg, target, preflight)?;
-        if !matches!(cfg.oauth_mode, OAuthMode::Disabled) {
-            self.start_service(ServiceId::OAuthProxy, cfg, target, preflight)?;
+        if let Err(err) = self.start_service(ServiceId::Supergateway, cfg, target, preflight) {
+            self.stop_all();
+            return Err(err);
         }
-        self.start_service(ServiceId::Tunnel, cfg, target, preflight)?;
+        if !matches!(cfg.oauth_mode, OAuthMode::Disabled)
+            && let Err(err) = self.start_service(ServiceId::OAuthProxy, cfg, target, preflight)
+        {
+            self.stop_all();
+            return Err(err);
+        }
+        if let Err(err) = self.start_service(ServiceId::Tunnel, cfg, target, preflight) {
+            self.stop_all();
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -207,6 +250,7 @@ impl StackController {
     ) -> Result<(), String> {
         {
             let mut guard = self.inner.lock().unwrap();
+            guard.oauth_mode_enabled = !matches!(cfg.oauth_mode, OAuthMode::Disabled);
             guard.allow_unauthenticated_tunnel = cfg.allow_unauthenticated_tunnel;
             if !preflight.endpoints.is_empty() {
                 guard.route_paths = preflight
@@ -225,37 +269,51 @@ impl StackController {
     }
 
     pub fn stop_service(&self, id: ServiceId) {
+        let mut sg_proc = None;
+        let mut ext_oauth_proc = None;
+        let mut builtin_handle = None;
+        let mut tunnel_proc = None;
         let mut stop_tunnel_too = false;
+
         {
             let mut guard = self.inner.lock().unwrap();
             match id {
                 ServiceId::Supergateway => {
-                    if let Some(mut p) = guard.supergateway_proc.take() {
-                        p.stop();
-                    }
+                    sg_proc = guard.supergateway_proc.take();
                     guard.supergateway_state = ServiceState::Stopped;
                 }
                 ServiceId::OAuthProxy => {
-                    if let Some(mut h) = guard.builtin_oauth_handle.take() {
-                        h.stop();
-                    }
-                    if let Some(mut p) = guard.external_oauth_proc.take() {
-                        p.stop();
-                    }
+                    builtin_handle = guard.builtin_oauth_handle.take();
+                    ext_oauth_proc = guard.external_oauth_proc.take();
                     guard.oauth_state = ServiceState::Stopped;
-                    if !guard.allow_unauthenticated_tunnel && guard.tunnel_state.is_active() {
+                    if (guard.oauth_mode_enabled || !guard.allow_unauthenticated_tunnel)
+                        && guard.tunnel_state.is_active()
+                    {
                         stop_tunnel_too = true;
                     }
                 }
                 ServiceId::Tunnel => {
-                    if let Some(mut p) = guard.tunnel_proc.take() {
-                        p.stop();
-                    }
+                    tunnel_proc = guard.tunnel_proc.take();
                     guard.tunnel_url = None;
                     guard.tunnel_state = ServiceState::Stopped;
                 }
             }
         }
+
+        // Stop processes outside the mutex lock so GUI & log readers never stall.
+        if let Some(mut p) = sg_proc {
+            p.stop();
+        }
+        if let Some(mut h) = builtin_handle {
+            h.stop();
+        }
+        if let Some(mut p) = ext_oauth_proc {
+            p.stop();
+        }
+        if let Some(mut p) = tunnel_proc {
+            p.stop();
+        }
+
         if stop_tunnel_too {
             self.push_log(
                 ServiceId::Tunnel,
@@ -267,36 +325,63 @@ impl StackController {
         (self.wake)();
     }
 
+    fn ensure_wsl_internal_key(&self, distro: &str) -> Result<String, String> {
+        let (existing, internal_key) = {
+            let g = self.inner.lock().unwrap();
+            (g.wsl_staged_key_path.clone(), g.internal_api_key.clone())
+        };
+        if let Some(path) = existing {
+            return Ok(path);
+        }
+        let wsl_key = format!("/tmp/sg-tray-internal-{}.key", std::process::id());
+        let script = format!(
+            "umask 077 && printf '%s\\n' {} > {}",
+            shell_quote(&internal_key),
+            wsl_key
+        );
+        let mut c = std::process::Command::new("wsl.exe");
+        c.args(["-d", distro, "--", "bash", "-lc", &script]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let out = c
+            .output()
+            .map_err(|e| format!("stage WSL key via wsl.exe: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Failed to write WSL key file: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        self.inner.lock().unwrap().wsl_staged_key_path = Some(wsl_key.clone());
+        Ok(wsl_key)
+    }
+
     fn start_supergateway(&self, cfg: &AppConfig, target: &ResolvedTarget) -> Result<(), String> {
         self.stop_service(ServiceId::Supergateway);
         let target_env = TargetEnv::from(target);
-        let (cfg_arg, key_path_str, internal_key) = {
-            let guard = self.inner.lock().unwrap();
-            let c = match target {
-                ResolvedTarget::Wsl { .. } => windows_path_to_wsl(&cfg.config_path),
-                _ => cfg.config_path.to_string_lossy().into_owned(),
-            };
-            let k = match target {
-                ResolvedTarget::Wsl { .. } => windows_path_to_wsl(&guard.internal_key_path),
-                _ => guard.internal_key_path.to_string_lossy().into_owned(),
-            };
-            (c, k, guard.internal_api_key.clone())
+        let cfg_arg = match target {
+            ResolvedTarget::Wsl { .. } => windows_path_to_wsl(&cfg.config_path),
+            _ => cfg.config_path.to_string_lossy().into_owned(),
         };
 
-        // Ensure WSL sees the internal API key file even if Windows %APPDATA% isn't readable or sync is needed
-        let mut final_key_arg = key_path_str.clone();
-        if let TargetEnv::Wsl(distro) = &target_env {
-            let wsl_key = format!("/tmp/sg-tray-internal-{}.key", std::process::id());
-            let script = format!(
-                "umask 077 && printf '%s\\n' {} > {}",
-                crate::platform::preflight::shell_quote(&internal_key),
-                wsl_key
-            );
-            let _ = std::process::Command::new("wsl.exe")
-                .args(["-d", distro, "--", "bash", "-lc", &script])
-                .output();
-            final_key_arg = wsl_key;
-        }
+        let key_arg = if !matches!(cfg.oauth_mode, OAuthMode::Disabled) {
+            match &target_env {
+                TargetEnv::Wsl(distro) => Some(self.ensure_wsl_internal_key(distro)?),
+                _ => Some(
+                    self.inner
+                        .lock()
+                        .unwrap()
+                        .internal_key_path
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+            }
+        } else {
+            None
+        };
 
         let mut args = vec![
             "--config".to_string(),
@@ -306,14 +391,13 @@ impl StackController {
             "--port".to_string(),
             cfg.supergateway_port.to_string(),
         ];
-        if !matches!(cfg.oauth_mode, OAuthMode::Disabled) {
+        if let Some(k) = key_arg {
             args.push("--apiKeyFile".to_string());
-            args.push(final_key_arg);
+            args.push(k);
         }
 
         {
-            let mut guard = self.inner.lock().unwrap();
-            guard.supergateway_state = ServiceState::Starting;
+            self.inner.lock().unwrap().supergateway_state = ServiceState::Starting;
         }
         (self.wake)();
 
@@ -322,7 +406,7 @@ impl StackController {
         let inner_exit = Arc::clone(&self.inner);
         let wake_exit = Arc::clone(&self.wake);
 
-        let proc = ManagedProcess::spawn(
+        let mut proc = ManagedProcess::spawn(
             CommandSpec {
                 target: target_env,
                 program: "supergateway".into(),
@@ -348,11 +432,39 @@ impl StackController {
             },
         )?;
 
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut ready = false;
+        while Instant::now() < deadline {
+            if proc.is_exited() {
+                let summary = proc
+                    .exit_summary()
+                    .unwrap_or_else(|| "exited during startup".into());
+                self.inner.lock().unwrap().supergateway_state =
+                    ServiceState::Failed(summary.clone());
+                (self.wake)();
+                return Err(format!("Supergateway failed to start ({summary})"));
+            }
+            if check_tcp_reachable(cfg.supergateway_port, Duration::from_millis(120)) {
+                ready = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        if !ready {
+            proc.stop();
+            let err = format!(
+                "Supergateway did not listen on 127.0.0.1:{} within 6s",
+                cfg.supergateway_port
+            );
+            self.inner.lock().unwrap().supergateway_state = ServiceState::Failed(err.clone());
+            (self.wake)();
+            return Err(err);
+        }
+
         let mut guard = self.inner.lock().unwrap();
         guard.supergateway_proc = Some(proc);
-        if matches!(guard.supergateway_state, ServiceState::Starting) {
-            guard.supergateway_state = ServiceState::Running;
-        }
+        guard.supergateway_state = ServiceState::Running;
         (self.wake)();
         Ok(())
     }
@@ -381,22 +493,20 @@ impl StackController {
                 self.push_log(
                     ServiceId::OAuthProxy,
                     false,
-                    format!("Built-in OAuth 2.1 proxy listening on http://127.0.0.1:{port} -> 127.0.0.1:{upstream}"),
+                    format!(
+                        "Built-in OAuth 2.1 proxy listening on http://127.0.0.1:{port} -> 127.0.0.1:{upstream}"
+                    ),
                 );
                 Ok(())
             }
             OAuthMode::External { command } => {
-                let (key_file, pass_file) = {
-                    let g = self.inner.lock().unwrap();
-                    (
-                        g.internal_key_path.clone(),
-                        cfg.external_oauth_passcode_file
-                            .clone()
-                            .unwrap_or_else(|| self.oauth_store.lock().unwrap().passcode_file()),
-                    )
-                };
-                let env = build_external_oauth_env(cfg, &key_file, &pass_file);
+                if command.trim().is_empty() {
+                    return Err("External OAuth command cannot be empty.".into());
+                }
                 let target_env = TargetEnv::from(target);
+                let (key_file, pass_file) =
+                    self.external_oauth_paths(cfg, target, &target_env)?;
+                let env = build_external_oauth_env(cfg, &key_file, &pass_file);
                 let (prog, args) = if matches!(target_env, TargetEnv::WindowsNative) {
                     ("cmd.exe".to_string(), vec!["/C".to_string(), command.clone()])
                 } else {
@@ -406,12 +516,14 @@ impl StackController {
                 {
                     self.inner.lock().unwrap().oauth_state = ServiceState::Starting;
                 }
+                (self.wake)();
+
                 let inner_log = Arc::clone(&self.inner);
                 let wake_log = Arc::clone(&self.wake);
                 let inner_exit = Arc::clone(&self.inner);
                 let wake_exit = Arc::clone(&self.wake);
 
-                let proc = ManagedProcess::spawn(
+                let mut proc = ManagedProcess::spawn(
                     CommandSpec {
                         target: target_env,
                         program: prog,
@@ -433,12 +545,65 @@ impl StackController {
                         (wake_exit)();
                     },
                 )?;
+
+                let deadline = Instant::now() + Duration::from_secs(6);
+                let mut ready = false;
+                while Instant::now() < deadline {
+                    if proc.is_exited() {
+                        let summary = proc
+                            .exit_summary()
+                            .unwrap_or_else(|| "exited during startup".into());
+                        self.inner.lock().unwrap().oauth_state =
+                            ServiceState::Failed(summary.clone());
+                        (self.wake)();
+                        return Err(format!("External OAuth proxy exited ({summary})"));
+                    }
+                    if check_tcp_reachable(cfg.oauth_port, Duration::from_millis(120)) {
+                        ready = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+
+                if !ready {
+                    proc.stop();
+                    let err = format!(
+                        "External OAuth proxy did not listen on 127.0.0.1:{} within 6s",
+                        cfg.oauth_port
+                    );
+                    self.inner.lock().unwrap().oauth_state = ServiceState::Failed(err.clone());
+                    (self.wake)();
+                    return Err(err);
+                }
+
                 let mut g = self.inner.lock().unwrap();
                 g.external_oauth_proc = Some(proc);
                 g.oauth_state = ServiceState::Running;
                 (self.wake)();
                 Ok(())
             }
+        }
+    }
+
+    fn external_oauth_paths(
+        &self,
+        cfg: &AppConfig,
+        target: &ResolvedTarget,
+        target_env: &TargetEnv,
+    ) -> Result<(PathBuf, PathBuf), String> {
+        let raw_pass = cfg
+            .external_oauth_passcode_file
+            .clone()
+            .unwrap_or_else(|| self.oauth_store.lock().unwrap().passcode_file());
+        match (target, target_env) {
+            (ResolvedTarget::Wsl { .. }, TargetEnv::Wsl(distro)) => {
+                let wsl_key = self.ensure_wsl_internal_key(distro)?;
+                Ok((
+                    PathBuf::from(wsl_key),
+                    PathBuf::from(windows_path_to_wsl(&raw_pass)),
+                ))
+            }
+            _ => Ok((self.inner.lock().unwrap().internal_key_path.clone(), raw_pass)),
         }
     }
 
@@ -609,9 +774,41 @@ fn generate_hex_key() -> String {
 mod tests {
     use super::*;
 
+    fn test_controller(dir: &Path) -> StackController {
+        let _ = std::fs::remove_dir_all(dir);
+        let store = OAuthStore::load_or_init(dir).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        StackController {
+            inner: Arc::new(Mutex::new(StackInner {
+                supergateway_state: ServiceState::Stopped,
+                oauth_state: ServiceState::Stopped,
+                tunnel_state: ServiceState::Stopped,
+                supergateway_proc: None,
+                external_oauth_proc: None,
+                builtin_oauth_handle: None,
+                tunnel_proc: None,
+                tunnel_url: None,
+                route_paths: vec!["/mcp".into()],
+                oauth_mode_enabled: true,
+                allow_unauthenticated_tunnel: false,
+                internal_api_key: "k".into(),
+                internal_key_path: dir.join("k"),
+                wsl_staged_key_path: Some("/tmp/test-wsl.key".into()),
+                logs: VecDeque::new(),
+            })),
+            runtime: Arc::new(runtime),
+            oauth_store: Arc::new(Mutex::new(store)),
+            wake: Arc::new(|| {}),
+        }
+    }
+
     #[test]
     fn test_extract_trycloudflare_url() {
-        let banner = "2026-12-12T00:00:00Z INF |  https://bright-river-fox-99.trycloudflare.com          |";
+        let banner =
+            "2026-12-12T00:00:00Z INF |  https://bright-river-fox-99.trycloudflare.com          |";
         assert_eq!(
             extract_trycloudflare_url(banner).as_deref(),
             Some("https://bright-river-fox-99.trycloudflare.com")
@@ -629,12 +826,11 @@ mod tests {
             oauth_port: 8112,
             ..Default::default()
         };
-        let env = build_external_oauth_env(
-            &cfg,
-            Path::new("/tmp/key"),
-            Path::new("/tmp/pass"),
-        );
-        assert!(env.contains(&("SUPERGATEWAY_UPSTREAM_URL".into(), "http://127.0.0.1:8111".into())));
+        let env = build_external_oauth_env(&cfg, Path::new("/tmp/key"), Path::new("/tmp/pass"));
+        assert!(env.contains(&(
+            "SUPERGATEWAY_UPSTREAM_URL".into(),
+            "http://127.0.0.1:8111".into()
+        )));
         assert!(env.contains(&("SUPERGATEWAY_LISTEN_HOST".into(), "127.0.0.1".into())));
         assert!(env.contains(&("SUPERGATEWAY_LISTEN_PORT".into(), "8112".into())));
         assert!(env.contains(&("SUPERGATEWAY_INTERNAL_KEY_FILE".into(), "/tmp/key".into())));
@@ -644,38 +840,51 @@ mod tests {
     #[test]
     fn test_stopping_oauth_stops_tunnel_when_unauth_disallowed() {
         let dir = std::env::temp_dir().join(format!("sg-tray-stack-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = OAuthStore::load_or_init(&dir).unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let ctrl = StackController {
-            inner: Arc::new(Mutex::new(StackInner {
-                supergateway_state: ServiceState::Running,
-                oauth_state: ServiceState::Running,
-                tunnel_state: ServiceState::Running,
-                supergateway_proc: None,
-                external_oauth_proc: None,
-                builtin_oauth_handle: None,
-                tunnel_proc: None,
-                tunnel_url: Some("https://demo.trycloudflare.com".into()),
-                route_paths: vec!["/mcp".into()],
-                logs: VecDeque::new(),
-                allow_unauthenticated_tunnel: false,
-                internal_api_key: "k".into(),
-                internal_key_path: dir.join("k"),
-            })),
-            runtime: Arc::new(runtime),
-            oauth_store: Arc::new(Mutex::new(store)),
-            wake: Arc::new(|| {}),
-        };
+        let ctrl = test_controller(&dir);
+        {
+            let mut g = ctrl.inner.lock().unwrap();
+            g.supergateway_state = ServiceState::Running;
+            g.oauth_state = ServiceState::Running;
+            g.tunnel_state = ServiceState::Running;
+            g.tunnel_url = Some("https://demo.trycloudflare.com".into());
+        }
 
         ctrl.stop_service(ServiceId::OAuthProxy);
         let snap = ctrl.snapshot();
         assert_eq!(snap.oauth_proxy, ServiceState::Stopped);
         assert_eq!(snap.tunnel, ServiceState::Stopped);
         assert_eq!(snap.tunnel_url, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_external_oauth_wsl_env_paths_translated_and_passcode_rotated() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-ext-test-{}", std::process::id()));
+        let ctrl = test_controller(&dir);
+        let ext_pass = dir.join("ext-pass.txt");
+        write_secret_file(&ext_pass, "InitialPass123\n").unwrap();
+
+        let cfg = AppConfig {
+            oauth_mode: OAuthMode::External {
+                command: "echo test".into(),
+            },
+            external_oauth_passcode_file: Some(ext_pass.clone()),
+            ..Default::default()
+        };
+        assert_eq!(ctrl.passcode(&cfg).as_deref(), Some("InitialPass123"));
+        let rotated = ctrl.regenerate_passcode(&cfg).unwrap();
+        assert_ne!(rotated, "InitialPass123");
+        assert_eq!(ctrl.passcode(&cfg).as_deref(), Some(rotated.as_str()));
+
+        let wsl_target = ResolvedTarget::Wsl {
+            distro: "Ubuntu".into(),
+            mirrored_networking: true,
+        };
+        let (k, p) = ctrl
+            .external_oauth_paths(&cfg, &wsl_target, &TargetEnv::Wsl("Ubuntu".into()))
+            .unwrap();
+        assert!(k.to_string_lossy().starts_with('/'));
+        assert!(!p.to_string_lossy().contains('\\'));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -52,11 +52,12 @@ pub fn parse_wsl_list_utf16(bytes: &[u8]) -> Vec<String> {
     if bytes.is_empty() {
         return Vec::new();
     }
-    let text = if bytes.len() >= 2 && bytes.len() % 2 == 0 && (bytes.starts_with(&[0xFF, 0xFE]) || bytes.contains(&0)) {
+    let text = if bytes.len() >= 2 && bytes.len().is_multiple_of(2) && (bytes.starts_with(&[0xFF, 0xFE]) || bytes.contains(&0)) {
         let start = if bytes.starts_with(&[0xFF, 0xFE]) { 2 } else { 0 };
-        let units: Vec<u16> = bytes[start..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        let (chunks, _) = bytes[start..].as_chunks::<2>();
+        let units: Vec<u16> = chunks
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         String::from_utf16_lossy(&units)
     } else {
@@ -121,6 +122,29 @@ pub fn is_wsl_mirrored_on_windows() -> bool {
         .unwrap_or(false)
 }
 
+pub fn pick_auto_target<F>(targets: &[ResolvedTarget], has_supergateway: F) -> ResolvedTarget
+where
+    F: Fn(&ResolvedTarget) -> bool,
+{
+    if let Some(wsl) = targets
+        .iter()
+        .find(|t| matches!(t, ResolvedTarget::Wsl { .. }) && has_supergateway(t))
+    {
+        return wsl.clone();
+    }
+    if let Some(native) = targets
+        .iter()
+        .find(|t| matches!(t, ResolvedTarget::WindowsNative | ResolvedTarget::UnixNative) && has_supergateway(t))
+    {
+        return native.clone();
+    }
+    targets
+        .iter()
+        .find(|t| matches!(t, ResolvedTarget::Wsl { .. }))
+        .cloned()
+        .unwrap_or_else(|| targets[0].clone())
+}
+
 pub fn detect_environment(pref: &TargetPreference) -> EnvironmentScan {
     if !cfg!(target_os = "windows") {
         return EnvironmentScan {
@@ -152,18 +176,7 @@ pub fn detect_environment(pref: &TargetPreference) -> EnvironmentScan {
             .find(|t| matches!(t, ResolvedTarget::Wsl { .. }))
             .cloned()
             .unwrap_or(ResolvedTarget::WindowsNative),
-        TargetPreference::Auto => {
-            // Prefer WSL if a distro exists and either supergateway lives inside WSL or user runs clean host.
-            if let Some(first_wsl) = targets.iter().find(|t| matches!(t, ResolvedTarget::Wsl { .. }))
-                && has_binary_in_target(first_wsl, "supergateway")
-            {
-                first_wsl.clone()
-            } else if has_binary_in_target(&ResolvedTarget::WindowsNative, "supergateway") {
-                ResolvedTarget::WindowsNative
-            } else {
-                targets[0].clone()
-            }
-        }
+        TargetPreference::Auto => pick_auto_target(&targets, |t| has_binary_in_target(t, "supergateway")),
     };
 
     EnvironmentScan {
@@ -173,10 +186,11 @@ pub fn detect_environment(pref: &TargetPreference) -> EnvironmentScan {
 }
 
 pub fn wsl_shell_path_prefix() -> &'static str {
-    "export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | tail -n1)/bin:/usr/local/bin:$PATH\""
+    "export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | sort -V | tail -n1)/bin:/usr/local/bin:$PATH\""
 }
 
 pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
+    let quoted_bin = crate::platform::preflight::shell_quote(bin);
     match target {
         ResolvedTarget::WindowsNative => {
             let mut cmd = Command::new("where.exe");
@@ -189,7 +203,7 @@ pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
             cmd.output().map(|o| o.status.success()).unwrap_or(false)
         }
         ResolvedTarget::UnixNative => {
-            let script = format!("{}; command -v {bin} >/dev/null 2>&1", wsl_shell_path_prefix());
+            let script = format!("{}; command -v {quoted_bin} >/dev/null 2>&1", wsl_shell_path_prefix());
             Command::new("bash")
                 .args(["-lc", &script])
                 .output()
@@ -197,7 +211,7 @@ pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
                 .unwrap_or(false)
         }
         ResolvedTarget::Wsl { distro, .. } => {
-            let script = format!("{}; command -v {bin} >/dev/null 2>&1", wsl_shell_path_prefix());
+            let script = format!("{}; command -v {quoted_bin} >/dev/null 2>&1", wsl_shell_path_prefix());
             let mut cmd = Command::new("wsl.exe");
             cmd.args(["-d", distro, "--", "bash", "-lc", &script]);
             #[cfg(windows)]
@@ -307,6 +321,22 @@ mod tests {
         assert_eq!(
             windows_path_to_wsl(Path::new(r"\\wsl.localhost\Ubuntu\home\demo\servers.json")),
             "/home/demo/servers.json"
+        );
+    }
+
+    #[test]
+    fn test_auto_target_skips_utility_distro_without_supergateway() {
+        let targets = vec![
+            ResolvedTarget::Wsl { distro: "docker-desktop".into(), mirrored_networking: true },
+            ResolvedTarget::Wsl { distro: "Ubuntu".into(), mirrored_networking: true },
+            ResolvedTarget::WindowsNative,
+        ];
+        let picked = pick_auto_target(&targets, |t| {
+            matches!(t, ResolvedTarget::Wsl { distro, .. } if distro == "Ubuntu")
+        });
+        assert_eq!(
+            picked,
+            ResolvedTarget::Wsl { distro: "Ubuntu".into(), mirrored_networking: true }
         );
     }
 }
