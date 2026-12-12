@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to UX, tunnel/OAuth support, or platform integration
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the workflow gap or friction you encountered.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior / UI
+      description: How should this work from the user's perspective?

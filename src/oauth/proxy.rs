@@ -178,7 +178,11 @@ async fn handle_request(
             .and_then(Value::as_str)
             .unwrap_or("none")
             .to_string();
-        let grant_types = string_array(&parsed, "grant_types", &["authorization_code", "refresh_token"]);
+        let grant_types = string_array(
+            &parsed,
+            "grant_types",
+            &["authorization_code", "refresh_token"],
+        );
         let response_types = string_array(&parsed, "response_types", &["code"]);
 
         let mut guard = store.lock().unwrap();
@@ -234,13 +238,21 @@ async fn handle_request(
                 &redirect_uri,
                 &[
                     ("error", "invalid_request"),
-                    ("error_description", "PKCE S256 authorization code flow required"),
+                    (
+                        "error_description",
+                        "PKCE S256 authorization code flow required",
+                    ),
                     ("state", &state_param),
                 ],
             );
             return Ok(redirect_response(&loc));
         }
-        let csrf = guard.issue_csrf(&client_id, &redirect_uri, &code_challenge, &code_challenge_method);
+        let csrf = guard.issue_csrf(
+            &client_id,
+            &redirect_uri,
+            &code_challenge,
+            &code_challenge_method,
+        );
         let html = render_authorize_html(
             &client.client_name,
             &client_id,
@@ -259,7 +271,10 @@ async fn handle_request(
         let body_bytes = match read_limited_body(req.into_body(), MAX_OAUTH_BODY_BYTES).await {
             Ok(c) => c,
             Err(status) => {
-                return Ok(html_response(status, "<h1>Request body invalid or too large</h1>"));
+                return Ok(html_response(
+                    status,
+                    "<h1>Request body invalid or too large</h1>",
+                ));
             }
         };
         let form = parse_query(&String::from_utf8_lossy(&body_bytes));
@@ -383,12 +398,18 @@ async fn handle_request(
                 client_secret.as_deref(),
                 params.get("code").map(String::as_str).unwrap_or(""),
                 params.get("redirect_uri").map(String::as_str).unwrap_or(""),
-                params.get("code_verifier").map(String::as_str).unwrap_or(""),
+                params
+                    .get("code_verifier")
+                    .map(String::as_str)
+                    .unwrap_or(""),
             ),
             "refresh_token" => guard.exchange_refresh(
                 &client_id,
                 client_secret.as_deref(),
-                params.get("refresh_token").map(String::as_str).unwrap_or(""),
+                params
+                    .get("refresh_token")
+                    .map(String::as_str)
+                    .unwrap_or(""),
             ),
             _ => Err(("unsupported_grant_type", "unsupported grant_type")),
         };
@@ -531,7 +552,10 @@ async fn forward_to_upstream(
             }
             let res_headers = upstream_res.headers_mut();
             res_headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
-            res_headers.insert(ACCESS_CONTROL_EXPOSE_HEADERS, "Mcp-Session-Id".parse().unwrap());
+            res_headers.insert(
+                ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Mcp-Session-Id".parse().unwrap(),
+            );
             Ok(upstream_res.map(|b| b.boxed()))
         }
         Err(e) => Ok(json_response(
@@ -561,7 +585,10 @@ fn request_origin(req: &Request<Incoming>) -> String {
         .map(ToString::to_string);
 
     if proto.is_none()
-        && let Some(cfv) = req.headers().get("cf-visitor").and_then(|v| v.to_str().ok())
+        && let Some(cfv) = req
+            .headers()
+            .get("cf-visitor")
+            .and_then(|v| v.to_str().ok())
         && let Ok(val) = serde_json::from_str::<Value>(cfv)
         && let Some(scheme) = val.get("scheme").and_then(Value::as_str)
     {
@@ -638,7 +665,9 @@ async fn read_limited_body(mut body: Incoming, max_bytes: usize) -> Result<Bytes
 }
 
 fn empty_body() -> BoxRespBody {
-    Empty::<Bytes>::new().map_err(|never| match never {}).boxed()
+    Empty::<Bytes>::new()
+        .map_err(|never| match never {})
+        .boxed()
 }
 
 fn string_array(val: &Value, key: &str, default: &[&str]) -> Vec<String> {
@@ -824,20 +853,36 @@ mod tests {
                                     json!({"error": "missing internal key"}),
                                 ));
                             }
-                            let (tx, rx) = tokio::sync::mpsc::channel::<Result<hyper::body::Frame<Bytes>, hyper::Error>>(4);
+                            let (tx, rx) = tokio::sync::mpsc::channel::<
+                                Result<hyper::body::Frame<Bytes>, hyper::Error>,
+                            >(4);
                             tokio::spawn(async move {
-                                let _ = tx.send(Ok(hyper::body::Frame::data(Bytes::from("event: message\ndata: {\"step\":1}\n\n")))).await;
+                                let _ = tx
+                                    .send(Ok(hyper::body::Frame::data(Bytes::from(
+                                        "event: message\ndata: {\"step\":1}\n\n",
+                                    ))))
+                                    .await;
                                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                                let _ = tx.send(Ok(hyper::body::Frame::data(Bytes::from("event: message\ndata: {\"step\":2}\n\n")))).await;
+                                let _ = tx
+                                    .send(Ok(hyper::body::Frame::data(Bytes::from(
+                                        "event: message\ndata: {\"step\":2}\n\n",
+                                    ))))
+                                    .await;
                             });
-                            struct ChannelBody(tokio::sync::mpsc::Receiver<Result<hyper::body::Frame<Bytes>, hyper::Error>>);
+                            struct ChannelBody(
+                                tokio::sync::mpsc::Receiver<
+                                    Result<hyper::body::Frame<Bytes>, hyper::Error>,
+                                >,
+                            );
                             impl hyper::body::Body for ChannelBody {
                                 type Data = Bytes;
                                 type Error = hyper::Error;
                                 fn poll_frame(
                                     mut self: std::pin::Pin<&mut Self>,
                                     cx: &mut std::task::Context<'_>,
-                                ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+                                ) -> std::task::Poll<
+                                    Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>,
+                                > {
                                     self.0.poll_recv(cx)
                                 }
                             }
@@ -861,11 +906,19 @@ mod tests {
         // 1. Unauthenticated /mcp -> 401 + WWW-Authenticate
         let unauth = raw_http(port, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
         assert!(unauth.starts_with("HTTP/1.1 401"), "got: {unauth}");
-        assert!(unauth.contains("resource_metadata=\"http://127.0.0.1/.well-known/oauth-protected-resource/mcp\""), "got: {unauth}");
+        assert!(
+            unauth.contains(
+                "resource_metadata=\"http://127.0.0.1/.well-known/oauth-protected-resource/mcp\""
+            ),
+            "got: {unauth}"
+        );
 
         // 2. Protected resource metadata
         let prm = raw_http(port, "GET /.well-known/oauth-protected-resource/mcp HTTP/1.1\r\nHost: example.trycloudflare.com\r\nConnection: close\r\n\r\n").await;
-        assert!(prm.contains("https://example.trycloudflare.com/mcp"), "got: {prm}");
+        assert!(
+            prm.contains("https://example.trycloudflare.com/mcp"),
+            "got: {prm}"
+        );
 
         // 3. DCR register
         let reg_body = r#"{"client_name":"test","redirect_uris":["https://example.com/cb"],"token_endpoint_auth_method":"none"}"#;
@@ -876,7 +929,8 @@ mod tests {
         );
         let reg_res = raw_http(port, &reg_req).await;
         assert!(reg_res.starts_with("HTTP/1.1 201"), "got: {reg_res}");
-        let reg_json: Value = serde_json::from_str(reg_res.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let reg_json: Value =
+            serde_json::from_str(reg_res.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         let client_id = reg_json["client_id"].as_str().unwrap();
 
         // 4. GET + POST /oauth/authorize
@@ -930,7 +984,8 @@ mod tests {
             tok_form
         );
         let tok_res = raw_http(port, &tok_req).await;
-        let tok_json: Value = serde_json::from_str(tok_res.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let tok_json: Value =
+            serde_json::from_str(tok_res.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         let access_token = tok_json["access_token"].as_str().unwrap();
 
         // 6. Authorized POST /mcp streams both SSE events
@@ -956,7 +1011,8 @@ mod tests {
             .unwrap();
         let port = proxy.listen_addr.port();
 
-        let bad_reg = r#"{"client_name":"evil","redirect_uris":["https://example.com/cb\r\nEvil: 1"]}"#;
+        let bad_reg =
+            r#"{"client_name":"evil","redirect_uris":["https://example.com/cb\r\nEvil: 1"]}"#;
         let bad_req = format!(
             "POST /oauth/register HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             bad_reg.len(),
@@ -980,9 +1036,13 @@ mod tests {
 
     async fn raw_http(port: u16, req: &str) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        s.write_all(req.as_bytes()).await.unwrap();
+        let _ = s.write_all(req.as_bytes()).await;
         let mut buf = Vec::new();
-        s.read_to_end(&mut buf).await.unwrap();
+        match s.read_to_end(&mut buf).await {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset && !buf.is_empty() => {}
+            Err(e) => panic!("raw_http read failed: {e}"),
+        }
         String::from_utf8_lossy(&buf).into_owned()
     }
 }

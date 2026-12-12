@@ -210,7 +210,9 @@ pub fn run_preflight(
             name: "supergateway".into(),
             status: CheckStatus::Error,
             detail: non_empty(&sg_res.stderr, "supergateway command not found"),
-            remediation: Some("Install with `npm install -g supergateway` or link dist/index.js in PATH.".into()),
+            remediation: Some(
+                "Install with `npm install -g supergateway` or link dist/index.js in PATH.".into(),
+            ),
         });
     }
 
@@ -258,7 +260,10 @@ pub fn run_preflight(
                     name: "cloudflared".into(),
                     status: CheckStatus::Error,
                     detail: non_empty(&cf_res.stderr, "cloudflared not found"),
-                    remediation: Some("Install cloudflared from Cloudflare releases or your package manager.".into()),
+                    remediation: Some(
+                        "Install cloudflared from Cloudflare releases or your package manager."
+                            .into(),
+                    ),
                 });
             }
         }
@@ -333,7 +338,10 @@ pub fn run_preflight(
                             items.push(PreflightItem {
                                 name: "Config port override".into(),
                                 status: CheckStatus::Warning,
-                                detail: format!("servers.json sets port {p}; Tray overrides to --port {}", cfg.supergateway_port),
+                                detail: format!(
+                                    "servers.json sets port {p}; Tray overrides to --port {}",
+                                    cfg.supergateway_port
+                                ),
                                 remediation: None,
                             });
                         }
@@ -363,7 +371,9 @@ pub fn run_preflight(
                         name: format!("Upstream :{port}"),
                         status: CheckStatus::Warning,
                         detail: format!("{url} is not listening on 127.0.0.1:{port} right now"),
-                        remediation: Some("Start that upstream MCP server before connecting clients.".into()),
+                        remediation: Some(
+                            "Start that upstream MCP server before connecting clients.".into(),
+                        ),
                     });
                 }
             }
@@ -373,7 +383,9 @@ pub fn run_preflight(
                 name: "servers.json".into(),
                 status: CheckStatus::Error,
                 detail: err,
-                remediation: Some("Choose an existing servers.json or click Create Starter.".into()),
+                remediation: Some(
+                    "Choose an existing servers.json or click Create Starter.".into(),
+                ),
             });
         }
     }
@@ -501,39 +513,116 @@ mod tests {
     #[test]
     fn test_preflight_reports_real_failure_when_cloudflared_missing() {
         let mut cmds = HashMap::new();
-        cmds.insert(("unix".into(), "bun --version".into()), CmdResult { ok: true, stdout: "1.3.0".into(), stderr: "".into() });
-        cmds.insert(("unix".into(), "supergateway --version".into()), CmdResult { ok: true, stdout: "4.5.0".into(), stderr: "".into() });
-        cmds.insert(("unix".into(), "supergateway --config /tmp/servers.json --checkConfig".into()), CmdResult { ok: true, stdout: "valid".into(), stderr: "".into() });
+        cmds.insert(
+            ("unix".into(), "bun --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "1.3.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            ("unix".into(), "supergateway --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "4.5.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            (
+                "unix".into(),
+                "supergateway --config /tmp/servers.json --checkConfig".into(),
+            ),
+            CmdResult {
+                ok: true,
+                stdout: "valid".into(),
+                stderr: "".into(),
+            },
+        );
         let mut files = HashMap::new();
         files.insert(PathBuf::from("/tmp/servers.json"), r#"{"outputTransport":"streamableHttp","mcpServers":{"a":{"path":"/","command":"echo"}}}"#.into());
 
-        let runner = FakeRunner { cmds, files, free_ports: vec![8000, 8002], reachable_ports: vec![] };
+        let runner = FakeRunner {
+            cmds,
+            files,
+            free_ports: vec![8000, 8002],
+            reachable_ports: vec![],
+        };
         let report = run_preflight(&base_cfg(), &ResolvedTarget::UnixNative, &runner);
         assert!(report.has_errors());
-        let cf = report.items.iter().find(|i| i.name == "cloudflared").unwrap();
+        let cf = report
+            .items
+            .iter()
+            .find(|i| i.name == "cloudflared")
+            .unwrap();
         assert_eq!(cf.status, CheckStatus::Error);
     }
 
     #[test]
     fn test_preflight_wsl_nat_mode_falls_back_to_windows_cloudflared_or_fails() {
         let mut cmds = HashMap::new();
-        cmds.insert(("wsl".into(), "bun --version".into()), CmdResult { ok: true, stdout: "1.3.0".into(), stderr: "".into() });
-        cmds.insert(("wsl".into(), "supergateway --version".into()), CmdResult { ok: true, stdout: "4.5.0".into(), stderr: "".into() });
-        cmds.insert(("wsl".into(), "supergateway --config /tmp/servers.json --checkConfig".into()), CmdResult { ok: true, stdout: "valid".into(), stderr: "".into() });
+        cmds.insert(
+            ("wsl".into(), "bun --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "1.3.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            ("wsl".into(), "supergateway --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "4.5.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            (
+                "wsl".into(),
+                "supergateway --config /tmp/servers.json --checkConfig".into(),
+            ),
+            CmdResult {
+                ok: true,
+                stdout: "valid".into(),
+                stderr: "".into(),
+            },
+        );
         let mut files = HashMap::new();
         files.insert(PathBuf::from("/tmp/servers.json"), r#"{"outputTransport":"streamableHttp","mcpServers":{"a":{"path":"/","command":"echo"}}}"#.into());
 
-        let target = ResolvedTarget::Wsl { distro: "Ubuntu".into(), mirrored_networking: false };
+        let target = ResolvedTarget::Wsl {
+            distro: "Ubuntu".into(),
+            mirrored_networking: false,
+        };
 
         // Without Windows cloudflared -> error with .wslconfig remediation
-        let runner_no_win_cf = FakeRunner { cmds: cmds.clone(), files: files.clone(), free_ports: vec![8000, 8002], reachable_ports: vec![] };
+        let runner_no_win_cf = FakeRunner {
+            cmds: cmds.clone(),
+            files: files.clone(),
+            free_ports: vec![8000, 8002],
+            reachable_ports: vec![],
+        };
         let rep_err = run_preflight(&base_cfg(), &target, &runner_no_win_cf);
         assert!(rep_err.has_errors());
         assert!(!rep_err.use_windows_cloudflared_fallback);
 
         // With Windows cloudflared -> fallback warning, no hard error
-        cmds.insert(("win".into(), "cloudflared --version".into()), CmdResult { ok: true, stdout: "cloudflared version 2026.12.0".into(), stderr: "".into() });
-        let runner_win_cf = FakeRunner { cmds, files, free_ports: vec![8000, 8002], reachable_ports: vec![] };
+        cmds.insert(
+            ("win".into(), "cloudflared --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "cloudflared version 2026.12.0".into(),
+                stderr: "".into(),
+            },
+        );
+        let runner_win_cf = FakeRunner {
+            cmds,
+            files,
+            free_ports: vec![8000, 8002],
+            reachable_ports: vec![],
+        };
         let rep_ok = run_preflight(&base_cfg(), &target, &runner_win_cf);
         assert!(!rep_ok.has_errors());
         assert!(rep_ok.use_windows_cloudflared_fallback);
@@ -542,17 +631,57 @@ mod tests {
     #[test]
     fn test_preflight_runs_check_config_and_flags_bad_config() {
         let mut cmds = HashMap::new();
-        cmds.insert(("unix".into(), "bun --version".into()), CmdResult { ok: true, stdout: "1.3.0".into(), stderr: "".into() });
-        cmds.insert(("unix".into(), "supergateway --version".into()), CmdResult { ok: true, stdout: "4.5.0".into(), stderr: "".into() });
-        cmds.insert(("unix".into(), "cloudflared --version".into()), CmdResult { ok: true, stdout: "2026.12.0".into(), stderr: "".into() });
-        cmds.insert(("unix".into(), "supergateway --config /tmp/servers.json --checkConfig".into()), CmdResult { ok: false, stdout: "".into(), stderr: "Error: port invalid".into() });
+        cmds.insert(
+            ("unix".into(), "bun --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "1.3.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            ("unix".into(), "supergateway --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "4.5.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            ("unix".into(), "cloudflared --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "2026.12.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            (
+                "unix".into(),
+                "supergateway --config /tmp/servers.json --checkConfig".into(),
+            ),
+            CmdResult {
+                ok: false,
+                stdout: "".into(),
+                stderr: "Error: port invalid".into(),
+            },
+        );
         let mut files = HashMap::new();
         files.insert(PathBuf::from("/tmp/servers.json"), r#"{"outputTransport":"streamableHttp","mcpServers":{"a":{"path":"/","command":"echo"}}}"#.into());
 
-        let runner = FakeRunner { cmds, files, free_ports: vec![8000, 8002], reachable_ports: vec![] };
+        let runner = FakeRunner {
+            cmds,
+            files,
+            free_ports: vec![8000, 8002],
+            reachable_ports: vec![],
+        };
         let report = run_preflight(&base_cfg(), &ResolvedTarget::UnixNative, &runner);
         assert!(report.has_errors());
-        let cfg_item = report.items.iter().find(|i| i.name == "servers.json").unwrap();
+        let cfg_item = report
+            .items
+            .iter()
+            .find(|i| i.name == "servers.json")
+            .unwrap();
         assert_eq!(cfg_item.status, CheckStatus::Error);
         assert!(cfg_item.detail.contains("port invalid"));
     }
@@ -560,20 +689,66 @@ mod tests {
     #[test]
     fn test_preflight_flags_port_collision_and_non_loopback_host_warning() {
         let mut cmds = HashMap::new();
-        cmds.insert(("unix".into(), "bun --version".into()), CmdResult { ok: true, stdout: "1.3.0".into(), stderr: "".into() });
-        cmds.insert(("unix".into(), "supergateway --version".into()), CmdResult { ok: true, stdout: "4.5.0".into(), stderr: "".into() });
-        cmds.insert(("unix".into(), "cloudflared --version".into()), CmdResult { ok: true, stdout: "2026.12.0".into(), stderr: "".into() });
-        cmds.insert(("unix".into(), "supergateway --config /tmp/servers.json --checkConfig".into()), CmdResult { ok: true, stdout: "valid".into(), stderr: "".into() });
+        cmds.insert(
+            ("unix".into(), "bun --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "1.3.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            ("unix".into(), "supergateway --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "4.5.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            ("unix".into(), "cloudflared --version".into()),
+            CmdResult {
+                ok: true,
+                stdout: "2026.12.0".into(),
+                stderr: "".into(),
+            },
+        );
+        cmds.insert(
+            (
+                "unix".into(),
+                "supergateway --config /tmp/servers.json --checkConfig".into(),
+            ),
+            CmdResult {
+                ok: true,
+                stdout: "valid".into(),
+                stderr: "".into(),
+            },
+        );
         let mut files = HashMap::new();
         files.insert(PathBuf::from("/tmp/servers.json"), r#"{"host":"0.0.0.0","port":9000,"outputTransport":"streamableHttp","mcpServers":{"a":{"path":"/","command":"echo"}}}"#.into());
 
         let mut cfg = base_cfg();
         cfg.supergateway_port = 8000;
         cfg.oauth_port = 8000;
-        let runner = FakeRunner { cmds, files, free_ports: vec![8000], reachable_ports: vec![] };
+        let runner = FakeRunner {
+            cmds,
+            files,
+            free_ports: vec![8000],
+            reachable_ports: vec![],
+        };
         let report = run_preflight(&cfg, &ResolvedTarget::UnixNative, &runner);
         assert!(report.has_errors());
-        assert!(report.items.iter().any(|i| i.name == "Config host override" && i.status == CheckStatus::Warning));
-        assert!(report.items.iter().any(|i| i.name == "Config port override" && i.status == CheckStatus::Warning));
+        assert!(
+            report
+                .items
+                .iter()
+                .any(|i| i.name == "Config host override" && i.status == CheckStatus::Warning)
+        );
+        assert!(
+            report
+                .items
+                .iter()
+                .any(|i| i.name == "Config port override" && i.status == CheckStatus::Warning)
+        );
     }
 }

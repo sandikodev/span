@@ -44,6 +44,15 @@ impl ServiceState {
         matches!(self, Self::Starting | Self::Running)
     }
 
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            Self::Stopped => "Stopped",
+            Self::Starting => "Starting...",
+            Self::Running => "Running",
+            Self::Failed(_) => "Failed",
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::Stopped => "Stopped".into(),
@@ -54,12 +63,19 @@ impl ServiceState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
 #[derive(Debug, Clone)]
 pub struct LogEntry {
     pub timestamp: String,
     pub service: ServiceId,
     pub line: String,
-    pub is_err: bool,
+    pub level: LogLevel,
 }
 
 #[derive(Debug, Clone)]
@@ -483,9 +499,12 @@ impl StackController {
                     )
                 };
                 let store = Arc::clone(&self.oauth_store);
-                let handle = self
-                    .runtime
-                    .block_on(start_oauth_proxy(port, upstream, internal_key, store))?;
+                let handle = self.runtime.block_on(start_oauth_proxy(
+                    port,
+                    upstream,
+                    internal_key,
+                    store,
+                ))?;
                 let mut g = self.inner.lock().unwrap();
                 g.builtin_oauth_handle = Some(handle);
                 g.oauth_state = ServiceState::Running;
@@ -504,11 +523,13 @@ impl StackController {
                     return Err("External OAuth command cannot be empty.".into());
                 }
                 let target_env = TargetEnv::from(target);
-                let (key_file, pass_file) =
-                    self.external_oauth_paths(cfg, target, &target_env)?;
+                let (key_file, pass_file) = self.external_oauth_paths(cfg, target, &target_env)?;
                 let env = build_external_oauth_env(cfg, &key_file, &pass_file);
                 let (prog, args) = if matches!(target_env, TargetEnv::WindowsNative) {
-                    ("cmd.exe".to_string(), vec!["/C".to_string(), command.clone()])
+                    (
+                        "cmd.exe".to_string(),
+                        vec!["/C".to_string(), command.clone()],
+                    )
                 } else {
                     ("bash".to_string(), vec!["-lc".to_string(), command.clone()])
                 };
@@ -603,7 +624,10 @@ impl StackController {
                     PathBuf::from(windows_path_to_wsl(&raw_pass)),
                 ))
             }
-            _ => Ok((self.inner.lock().unwrap().internal_key_path.clone(), raw_pass)),
+            _ => Ok((
+                self.inner.lock().unwrap().internal_key_path.clone(),
+                raw_pass,
+            )),
         }
     }
 
@@ -703,23 +727,95 @@ impl Drop for StackController {
     }
 }
 
+pub fn classify_log_level(service: ServiceId, is_stderr: bool, line: &str) -> LogLevel {
+    match service {
+        ServiceId::Tunnel => {
+            if line.contains("Z ERR ")
+                || line.contains("Z FTL ")
+                || line.starts_with("ERR ")
+                || line.starts_with("FTL ")
+            {
+                return LogLevel::Error;
+            }
+            if line.contains("Z WRN ") || line.starts_with("WRN ") {
+                return LogLevel::Warn;
+            }
+            if line.contains("Z INF ") || line.starts_with("INF ") {
+                return LogLevel::Info;
+            }
+            if is_stderr {
+                let lower = line.to_ascii_lowercase();
+                if (lower.contains("error") && !lower.contains("error=\"\""))
+                    || lower.contains("fatal")
+                    || (lower.contains("failed") && !lower.contains("hard_fail=false"))
+                {
+                    return LogLevel::Error;
+                }
+            }
+            LogLevel::Info
+        }
+        ServiceId::Supergateway | ServiceId::OAuthProxy => {
+            if !is_stderr {
+                return LogLevel::Info;
+            }
+            let lower = line.to_ascii_lowercase();
+            if (lower.contains("warn") || lower.contains("wrn"))
+                && !lower.contains("err")
+                && !lower.contains("failed")
+            {
+                LogLevel::Warn
+            } else {
+                LogLevel::Error
+            }
+        }
+    }
+}
+
+fn format_local_hms() -> String {
+    #[cfg(unix)]
+    {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let ok = unsafe { !libc::localtime_r(&secs, &mut tm).is_null() };
+        if ok {
+            return format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut st) };
+        return format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond);
+    }
+    #[allow(unreachable_code)]
+    {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let h = (secs / 3600) % 24;
+        let m = (secs / 60) % 60;
+        let s = secs % 60;
+        format!("{h:02}:{m:02}:{s:02}")
+    }
+}
+
 fn append_log(inner: &Arc<Mutex<StackInner>>, service: ServiceId, is_err: bool, line: String) {
+    let level = classify_log_level(service, is_err, &line);
     let mut g = inner.lock().unwrap();
     if g.logs.len() >= MAX_LOGS {
         g.logs.pop_front();
     }
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let h = (secs / 3600) % 24;
-    let m = (secs / 60) % 60;
-    let s = secs % 60;
     g.logs.push_back(LogEntry {
-        timestamp: format!("{h:02}:{m:02}:{s:02}"),
+        timestamp: format_local_hms(),
         service,
         line,
-        is_err,
+        level,
     });
 }
 
@@ -886,5 +982,49 @@ mod tests {
         assert!(k.to_string_lossy().starts_with('/'));
         assert!(!p.to_string_lossy().contains('\\'));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_classify_log_level_cloudflared_and_supergateway() {
+        assert_eq!(
+            classify_log_level(
+                ServiceId::Tunnel,
+                true,
+                "2026-12-12T12:52:46Z INF Requesting new quick Tunnel on trycloudflare.com..."
+            ),
+            LogLevel::Info
+        );
+        assert_eq!(
+            classify_log_level(
+                ServiceId::Tunnel,
+                true,
+                "2026-12-12T12:52:56Z INF precheck complete hard_fail=false status=pass"
+            ),
+            LogLevel::Info
+        );
+        assert_eq!(
+            classify_log_level(
+                ServiceId::Tunnel,
+                true,
+                "2026-12-12T12:52:50Z WRN Retrying connection in up to 2s"
+            ),
+            LogLevel::Warn
+        );
+        assert_eq!(
+            classify_log_level(
+                ServiceId::Tunnel,
+                true,
+                "2026-12-12T12:52:50Z ERR Connection terminated connIndex=0"
+            ),
+            LogLevel::Error
+        );
+        assert_eq!(
+            classify_log_level(ServiceId::Supergateway, true, "npm warn exec"),
+            LogLevel::Warn
+        );
+        assert_eq!(
+            classify_log_level(ServiceId::Supergateway, true, "Error: EADDRINUSE"),
+            LogLevel::Error
+        );
     }
 }

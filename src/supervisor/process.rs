@@ -1,7 +1,7 @@
 use crate::platform::preflight::{TargetEnv, shell_join, shell_quote};
 use crate::platform::wsl_shell_path_prefix;
 use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -69,6 +69,7 @@ pub struct ManagedProcess {
     wsl_pid_file: Option<String>,
     #[cfg(windows)]
     win_job: Option<WinJob>,
+    stdin: Option<ChildStdin>,
     child: Arc<Mutex<Option<Child>>>,
     exited: Arc<AtomicBool>,
     exit_summary: Arc<Mutex<Option<String>>>,
@@ -147,7 +148,8 @@ impl ManagedProcess {
             }
         };
 
-        cmd.stdin(Stdio::null())
+        // Keep stdin open: `supergateway` listens for stdin EOF/close to shut down.
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -158,6 +160,7 @@ impl ManagedProcess {
         #[cfg(windows)]
         let win_job = WinJob::assign_child(&child);
 
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let child_arc = Arc::new(Mutex::new(Some(child)));
@@ -225,6 +228,7 @@ impl ManagedProcess {
             wsl_pid_file,
             #[cfg(windows)]
             win_job,
+            stdin,
             child: child_arc,
             exited,
             exit_summary,
@@ -240,6 +244,9 @@ impl ManagedProcess {
     }
 
     pub fn stop(&mut self) {
+        // Closing stdin first gives `supergateway` an immediate clean shutdown signal.
+        drop(self.stdin.take());
+
         if let (TargetEnv::Wsl(distro), Some(run_id), Some(pid_file)) =
             (&self.target, &self.wsl_run_id, &self.wsl_pid_file)
         {
@@ -350,5 +357,24 @@ mod tests {
         let alive = unsafe { libc::kill(cpid, 0) } == 0;
         let _ = std::fs::remove_file(&pid_file);
         assert!(!alive, "descendant sleep process {cpid} survived stop()");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_managed_process_keeps_stdin_open_until_stop() {
+        let spec = CommandSpec {
+            target: TargetEnv::UnixNative,
+            program: "sh".into(),
+            args: vec!["-c".into(), "cat >/dev/null".into()],
+            env: vec![],
+        };
+        let mut proc = ManagedProcess::spawn(spec, |_, _| {}, |_| {}).unwrap();
+        thread::sleep(Duration::from_millis(250));
+        assert!(
+            !proc.is_exited(),
+            "process waiting on stdin should stay alive while ManagedProcess owns stdin"
+        );
+        proc.stop();
+        assert!(proc.is_exited());
     }
 }

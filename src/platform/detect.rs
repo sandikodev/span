@@ -20,13 +20,7 @@ impl ResolvedTarget {
     pub fn label(&self) -> String {
         match self {
             Self::WindowsNative => "Windows (Native)".to_string(),
-            Self::UnixNative => {
-                if cfg!(target_os = "macos") {
-                    "macOS (Native)".to_string()
-                } else {
-                    "Linux (Native)".to_string()
-                }
-            }
+            Self::UnixNative => unix_native_label(),
             Self::Wsl {
                 distro,
                 mirrored_networking,
@@ -42,6 +36,108 @@ impl ResolvedTarget {
     }
 }
 
+pub fn detect_wsl_distro_from_runtime(
+    env_distro: Option<&str>,
+    has_interop: bool,
+    proc_version: &str,
+) -> Option<String> {
+    if let Some(name) = env_distro.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(name.to_string());
+    }
+    let lower = proc_version.to_ascii_lowercase();
+    if has_interop || lower.contains("microsoft") || lower.contains("wsl") {
+        return Some("WSL".to_string());
+    }
+    None
+}
+
+pub fn detect_running_in_wsl_distro() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let env_distro = env::var("WSL_DISTRO_NAME").ok();
+    let has_interop = Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists();
+    let proc_version = fs::read_to_string("/proc/version").unwrap_or_default();
+    detect_wsl_distro_from_runtime(env_distro.as_deref(), has_interop, &proc_version)
+}
+
+fn unix_native_label() -> String {
+    if cfg!(target_os = "macos") {
+        return "macOS (Native)".to_string();
+    }
+    match detect_running_in_wsl_distro() {
+        Some(distro) if distro == "WSL" => "Linux (WSL)".to_string(),
+        Some(distro) => format!("Linux (WSL · {distro})"),
+        None => "Linux (Native)".to_string(),
+    }
+}
+
+pub fn open_external_target(
+    target: &ResolvedTarget,
+    item: &str,
+    is_url: bool,
+) -> Result<(), String> {
+    let trimmed = item.trim();
+    if trimmed.is_empty() {
+        return Err("Nothing to open.".to_string());
+    }
+
+    if cfg!(target_os = "windows") {
+        let arg = if !is_url
+            && let ResolvedTarget::Wsl { distro, .. } = target
+            && trimmed.starts_with('/')
+        {
+            format!(r"\\wsl.localhost\{distro}{}", trimmed.replace('/', r"\"))
+        } else {
+            trimmed.to_string()
+        };
+
+        let mut cmd = if is_url {
+            let mut c = Command::new("rundll32.exe");
+            c.args(["url.dll,FileProtocolHandler", &arg]);
+            c
+        } else {
+            let mut c = Command::new("explorer.exe");
+            c.arg(&arg);
+            c
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open {arg}: {e}"))
+    } else if cfg!(target_os = "macos") {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open {trimmed}: {e}"))
+    } else if is_url && detect_running_in_wsl_distro().is_some() {
+        let try_bins: &[(&str, &[&str])] = &[
+            ("wslview", &[trimmed]),
+            ("rundll32.exe", &["url.dll,FileProtocolHandler", trimmed]),
+            ("xdg-open", &[trimmed]),
+        ];
+        let mut last_err = String::new();
+        for (prog, args) in try_bins {
+            match Command::new(prog).args(*args).spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) => last_err = format!("{prog}: {e}"),
+            }
+        }
+        Err(format!("Failed to open {trimmed}: {last_err}"))
+    } else {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open {trimmed}: {e}"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentScan {
     pub available_targets: Vec<ResolvedTarget>,
@@ -52,13 +148,17 @@ pub fn parse_wsl_list_utf16(bytes: &[u8]) -> Vec<String> {
     if bytes.is_empty() {
         return Vec::new();
     }
-    let text = if bytes.len() >= 2 && bytes.len().is_multiple_of(2) && (bytes.starts_with(&[0xFF, 0xFE]) || bytes.contains(&0)) {
-        let start = if bytes.starts_with(&[0xFF, 0xFE]) { 2 } else { 0 };
+    let text = if bytes.len() >= 2
+        && bytes.len().is_multiple_of(2)
+        && (bytes.starts_with(&[0xFF, 0xFE]) || bytes.contains(&0))
+    {
+        let start = if bytes.starts_with(&[0xFF, 0xFE]) {
+            2
+        } else {
+            0
+        };
         let (chunks, _) = bytes[start..].as_chunks::<2>();
-        let units: Vec<u16> = chunks
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
+        let units: Vec<u16> = chunks.iter().map(|c| u16::from_le_bytes(*c)).collect();
         String::from_utf16_lossy(&units)
     } else {
         String::from_utf8_lossy(bytes).into_owned()
@@ -132,10 +232,12 @@ where
     {
         return wsl.clone();
     }
-    if let Some(native) = targets
-        .iter()
-        .find(|t| matches!(t, ResolvedTarget::WindowsNative | ResolvedTarget::UnixNative) && has_supergateway(t))
-    {
+    if let Some(native) = targets.iter().find(|t| {
+        matches!(
+            t,
+            ResolvedTarget::WindowsNative | ResolvedTarget::UnixNative
+        ) && has_supergateway(t)
+    }) {
         return native.clone();
     }
     targets
@@ -176,7 +278,9 @@ pub fn detect_environment(pref: &TargetPreference) -> EnvironmentScan {
             .find(|t| matches!(t, ResolvedTarget::Wsl { .. }))
             .cloned()
             .unwrap_or(ResolvedTarget::WindowsNative),
-        TargetPreference::Auto => pick_auto_target(&targets, |t| has_binary_in_target(t, "supergateway")),
+        TargetPreference::Auto => {
+            pick_auto_target(&targets, |t| has_binary_in_target(t, "supergateway"))
+        }
     };
 
     EnvironmentScan {
@@ -186,7 +290,7 @@ pub fn detect_environment(pref: &TargetPreference) -> EnvironmentScan {
 }
 
 pub fn wsl_shell_path_prefix() -> &'static str {
-    "export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | sort -V | tail -n1)/bin:/usr/local/bin:$PATH\""
+    "export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | sort -V | tail -n1)/bin:/usr/local/bin:$PATH\""
 }
 
 pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
@@ -203,7 +307,10 @@ pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
             cmd.output().map(|o| o.status.success()).unwrap_or(false)
         }
         ResolvedTarget::UnixNative => {
-            let script = format!("{}; command -v {quoted_bin} >/dev/null 2>&1", wsl_shell_path_prefix());
+            let script = format!(
+                "{}; command -v {quoted_bin} >/dev/null 2>&1",
+                wsl_shell_path_prefix()
+            );
             Command::new("bash")
                 .args(["-lc", &script])
                 .output()
@@ -211,7 +318,10 @@ pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
                 .unwrap_or(false)
         }
         ResolvedTarget::Wsl { distro, .. } => {
-            let script = format!("{}; command -v {quoted_bin} >/dev/null 2>&1", wsl_shell_path_prefix());
+            let script = format!(
+                "{}; command -v {quoted_bin} >/dev/null 2>&1",
+                wsl_shell_path_prefix()
+            );
             let mut cmd = Command::new("wsl.exe");
             cmd.args(["-d", distro, "--", "bash", "-lc", &script]);
             #[cfg(windows)]
@@ -232,7 +342,9 @@ pub fn windows_path_to_wsl(path: &Path) -> String {
         let rest = s[3..].replace('\\', "/");
         return format!("/mnt/{drive}/{rest}");
     }
-    if let Some(stripped) = s.strip_prefix(r"\\wsl.localhost\").or_else(|| s.strip_prefix(r"\\wsl$\"))
+    if let Some(stripped) = s
+        .strip_prefix(r"\\wsl.localhost\")
+        .or_else(|| s.strip_prefix(r"\\wsl$\"))
         && let Some((_distro, rest)) = stripped.split_once('\\')
     {
         return format!("/{}", rest.replace('\\', "/"));
@@ -309,7 +421,9 @@ mod tests {
         assert!(parse_wslconfig_mirrored(mirrored));
         let nat = "[wsl2]\nnetworkingMode=nat\n";
         assert!(!parse_wslconfig_mirrored(nat));
-        assert!(!parse_wslconfig_mirrored("[experimental]\nnetworkingMode=mirrored\n"));
+        assert!(!parse_wslconfig_mirrored(
+            "[experimental]\nnetworkingMode=mirrored\n"
+        ));
     }
 
     #[test]
@@ -327,16 +441,46 @@ mod tests {
     #[test]
     fn test_auto_target_skips_utility_distro_without_supergateway() {
         let targets = vec![
-            ResolvedTarget::Wsl { distro: "docker-desktop".into(), mirrored_networking: true },
-            ResolvedTarget::Wsl { distro: "Ubuntu".into(), mirrored_networking: true },
+            ResolvedTarget::Wsl {
+                distro: "docker-desktop".into(),
+                mirrored_networking: true,
+            },
+            ResolvedTarget::Wsl {
+                distro: "Ubuntu".into(),
+                mirrored_networking: true,
+            },
             ResolvedTarget::WindowsNative,
         ];
-        let picked = pick_auto_target(&targets, |t| {
-            matches!(t, ResolvedTarget::Wsl { distro, .. } if distro == "Ubuntu")
-        });
+        let picked = pick_auto_target(
+            &targets,
+            |t| matches!(t, ResolvedTarget::Wsl { distro, .. } if distro == "Ubuntu"),
+        );
         assert_eq!(
             picked,
-            ResolvedTarget::Wsl { distro: "Ubuntu".into(), mirrored_networking: true }
+            ResolvedTarget::Wsl {
+                distro: "Ubuntu".into(),
+                mirrored_networking: true
+            }
+        );
+    }
+
+    #[test]
+    fn test_detect_wsl_distro_from_runtime() {
+        assert_eq!(
+            detect_wsl_distro_from_runtime(Some("Ubuntu-24.04"), false, ""),
+            Some("Ubuntu-24.04".to_string())
+        );
+        assert_eq!(
+            detect_wsl_distro_from_runtime(None, true, "Linux version 6.6.0"),
+            Some("WSL".to_string())
+        );
+        assert_eq!(
+            detect_wsl_distro_from_runtime(None, false, "Linux 6.18.58-microsoft-standard-WSL2"),
+            Some("WSL".to_string())
+        );
+        assert_eq!(
+            detect_wsl_distro_from_runtime(None, false, "Linux 6.8.0-generic"),
+            None
         );
     }
 }

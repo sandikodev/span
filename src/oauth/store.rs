@@ -317,7 +317,12 @@ impl OAuthStore {
             },
         );
         let _ = self.save();
-        Ok((access, refresh_token.to_string(), ACCESS_TTL_SECS, record.scope))
+        Ok((
+            access,
+            refresh_token.to_string(),
+            ACCESS_TTL_SECS,
+            record.scope,
+        ))
     }
 
     pub fn validate_access_token(&mut self, token: &str) -> bool {
@@ -384,7 +389,9 @@ pub fn validate_redirect_uri(uri: &str) -> Result<(), String> {
             return Err("http redirect_uri is only allowed for loopback hosts".into());
         }
     } else if lower != "https"
-        && (!lower.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && (!lower
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
             || rest.is_empty())
     {
         return Err("invalid redirect_uri scheme".into());
@@ -484,7 +491,9 @@ mod tests {
 
     #[test]
     fn test_validate_redirect_uri_rejects_crlf_and_unsafe_schemes() {
-        assert!(validate_redirect_uri("https://chatgpt.com/connector_platform_oauth_redirect").is_ok());
+        assert!(
+            validate_redirect_uri("https://chatgpt.com/connector_platform_oauth_redirect").is_ok()
+        );
         assert!(validate_redirect_uri("http://127.0.0.1:8080/cb").is_ok());
         assert!(validate_redirect_uri("https://example.com/cb\r\nX-Inject: 1").is_err());
         assert!(validate_redirect_uri("javascript:alert(1)").is_err());

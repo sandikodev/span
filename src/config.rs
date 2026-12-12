@@ -17,7 +17,9 @@ pub enum TargetPreference {
 pub enum OAuthMode {
     #[default]
     BuiltIn,
-    External { command: String },
+    External {
+        command: String,
+    },
     Disabled,
 }
 
@@ -215,7 +217,8 @@ fn normalize_route_segment(path: &str) -> String {
 
 pub fn parse_servers_json(raw: &str) -> Result<Vec<ServerEndpoint>, String> {
     let cleaned = strip_jsonc_comments_and_trailing_commas(raw);
-    let root: Value = serde_json::from_str(&cleaned).map_err(|e| format!("Invalid JSON/JSONC: {e}"))?;
+    let root: Value =
+        serde_json::from_str(&cleaned).map_err(|e| format!("Invalid JSON/JSONC: {e}"))?;
     let obj = root
         .as_object()
         .ok_or_else(|| "Config root must be a JSON object".to_string())?;
@@ -253,7 +256,11 @@ pub fn parse_servers_json(raw: &str) -> Result<Vec<ServerEndpoint>, String> {
             Some(p) => normalize_route_segment(p),
             None => format!("/{name}"),
         };
-        let prefix = if base_path == "/" { "" } else { base_path.as_str() };
+        let prefix = if base_path == "/" {
+            ""
+        } else {
+            base_path.as_str()
+        };
 
         let route_path = match transport {
             "streamableHttp" => {

@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Cross-platform system tray and control center for supercorp-ai/supergateway"
+readme = "README.md"
 license = "MIT"
+keywords = ["mcp", "supergateway", "oauth", "cloudflared", "tray"]
+categories = ["gui", "command-line-utilities", "development-tools"]
 
 [dependencies]
 cpui = { git = "https://github.com/DEEIX-AI/cpui" }
@@ -31,6 +34,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 

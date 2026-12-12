@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a crash, UI glitch, preflight mismatch, or service startup failure
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Host & Target Environment
+      options:
+        - Windows (Native)
+        - Windows -> WSL2 (NAT networking)
+        - Windows -> WSL2 (Mirrored networking)
+        - Linux inside WSLg
+        - Linux (Desktop X11 / Wayland)
+        - macOS
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Preflight output / Service logs
+      description: Copy relevant output from the Preflight or Logs tabs (redact any sensitive paths/tokens).
+      render: text
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch supergateway-tray
+        2. Configure ...
+        3. Click Start All
