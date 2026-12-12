@@ -1,3 +1,4 @@
+pub mod app;
 pub mod config;
 pub mod oauth;
 pub mod platform;
