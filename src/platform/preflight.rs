@@ -328,7 +328,7 @@ pub fn run_preflight(
                             items.push(PreflightItem {
                                 name: "Config host override".into(),
                                 status: CheckStatus::Warning,
-                                detail: format!("servers.json sets host \"{h}\"; Tray overrides to --host 127.0.0.1"),
+                                detail: format!("servers.json sets host \"{h}\"; Span overrides to --host 127.0.0.1"),
                                 remediation: None,
                             });
                         }
@@ -339,7 +339,7 @@ pub fn run_preflight(
                                 name: "Config port override".into(),
                                 status: CheckStatus::Warning,
                                 detail: format!(
-                                    "servers.json sets port {p}; Tray overrides to --port {}",
+                                    "servers.json sets port {p}; Span overrides to --port {}",
                                     cfg.supergateway_port
                                 ),
                                 remediation: None,

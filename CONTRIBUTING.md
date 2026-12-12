@@ -1,6 +1,6 @@
-# Contributing to Supergateway Tray
+# Contributing to Span
 
-Thank you for contributing! This project aims to stay small, honest, portable, and easy to build across Linux, macOS, Windows, and WSL2.
+Thank you for contributing to **Span**! This project aims to stay small, honest, portable, and welcoming across Linux, macOS, Windows, and WSL2.
 
 ## Development Setup
 
@@ -8,7 +8,7 @@ Thank you for contributing! This project aims to stay small, honest, portable, a
    ```bash
    rustup component add rustfmt clippy
    ```
-2. **Recommended DX tools** (optional, strongly recommended):
+2. **Recommended DX tools:**
    - [`just`](https://github.com/casey/just) — project command runner (`just --list`)
    - [`watchexec`](https://github.com/watchexec/watchexec) — event-driven rebuild & restart during development
    - [`cargo-xwin`](https://github.com/rust-cross/cargo-xwin) — cross-compile & typecheck Windows targets from Linux/WSL
@@ -41,5 +41,5 @@ just release    # Build release binaries into dist/
 
 - Run `just check` before opening a PR (`cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` must pass with zero warnings).
 - Keep UI logic non-blocking: any subprocess inspection, preflight check, or service startup must run off the GUI thread and notify via `Waker`.
-- Avoid hardcoded personal paths or brand strings; keep starter configs and paths OS-neutral.
-- All new tests must run offline without external network calls.
+- Respect the [Span Product Vision & Handoff Brief](docs/brainstorming/2026-12-12-span-vision-and-handoff.md) so the CLI/core stays cleanly separated from GUI presentation.
+- Avoid hardcoded personal paths or brand lock-in; all new tests must run offline without external network calls.

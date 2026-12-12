@@ -13,8 +13,8 @@ build_and_launch() {
   fi
   wsl_stage_dir="$(wslpath -u "$win_localappdata")/Temp"
   mkdir -p "$wsl_stage_dir"
-  stage_exe="$wsl_stage_dir/supergateway-tray-dev.exe"
-  win_stage_exe="${win_localappdata}\\Temp\\supergateway-tray-dev.exe"
+  stage_exe="$wsl_stage_dir/span-dev.exe"
+  win_stage_exe="${win_localappdata}\\Temp\\span-dev.exe"
 
   t0="$(date +%s)"
   echo "[dev-win] Building Windows debug binary with cargo-xwin..."
@@ -24,9 +24,9 @@ build_and_launch() {
   fi
   t1="$(date +%s)"
   echo "[dev-win] Built in $((t1 - t0))s. Restarting Windows tray instance..."
-  taskkill.exe /IM supergateway-tray-dev.exe /F >/dev/null 2>&1 || true
+  taskkill.exe /IM span-dev.exe /F >/dev/null 2>&1 || true
   sleep 0.3
-  cp target/x86_64-pc-windows-msvc/debug/supergateway-tray.exe "$stage_exe"
+  cp target/x86_64-pc-windows-msvc/debug/span.exe "$stage_exe"
   ps_escaped="${win_stage_exe//\'/\'\'}"
   powershell.exe -NoProfile -NonInteractive -Command "Start-Process -FilePath '$ps_escaped'" >/dev/null
   echo "[dev-win] Launched $win_stage_exe"

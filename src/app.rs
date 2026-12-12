@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-pub const APP_ID: &str = "io.supergateway.tray";
+pub const APP_ID: &str = "io.github.sandikodev.span";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppTab {
@@ -55,7 +55,7 @@ struct SharedBg {
     busy_service: Option<ServiceId>,
 }
 
-pub struct SupergatewayApp {
+pub struct SpanApp {
     instance: Option<SingleInstance>,
     tray: Option<Tray>,
     tray_tried: bool,
@@ -97,7 +97,7 @@ pub struct SupergatewayApp {
     bg: Arc<Mutex<SharedBg>>,
 }
 
-impl SupergatewayApp {
+impl SpanApp {
     pub fn new(
         instance: Option<SingleInstance>,
         custom_config_path: Option<PathBuf>,
@@ -606,8 +606,8 @@ impl SupergatewayApp {
         if sig != self.last_tray_signature {
             self.last_tray_signature = sig;
             let tip = match self.snapshot.endpoints.first() {
-                Some(url) => format!("Supergateway Tray — {status_label}\n{url}"),
-                None => format!("Supergateway Tray — {status_label}"),
+                Some(url) => format!("Span — {status_label}\n{url}"),
+                None => format!("Span — {status_label}"),
             };
             tray.set_tooltip(&tip);
             tray.set_menu(&self.build_tray_menu());
@@ -615,7 +615,7 @@ impl SupergatewayApp {
     }
 }
 
-impl App for SupergatewayApp {
+impl App for SpanApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         {
             let mut g = self.bg.lock().unwrap();
@@ -826,7 +826,7 @@ impl App for SupergatewayApp {
     }
 }
 
-impl SupergatewayApp {
+impl SpanApp {
     fn render_header(&mut self, ui: &mut Ui<'_>) {
         let (status_label, status_tone) = self.overall_status();
         let target_label = self.current_target().label();
@@ -840,7 +840,7 @@ impl SupergatewayApp {
             ui.image(&self.icon_bitmap).size(34, 34);
             ui.column().w_fill().gap(2).children(|ui| {
                 ui.row().gap(8).items_center().children(|ui| {
-                    ui.heading("Supergateway Tray");
+                    ui.heading("Span");
                     ui.badge(status_label).tone(status_tone);
                 });
                 let sub = ui
@@ -1757,7 +1757,7 @@ impl SupergatewayApp {
 }
 
 pub fn main_window_options(icon: Bitmap) -> Options {
-    Options::new("Supergateway Tray")
+    Options::new("Span")
         .size(580, 620)
         .min_size(500, 500)
         .icon(icon)

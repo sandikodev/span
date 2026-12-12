@@ -61,7 +61,7 @@ pub struct ServerEndpoint {
 pub fn default_app_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("supergateway-tray")
+        .join("span")
 }
 
 pub fn default_servers_json_path() -> PathBuf {

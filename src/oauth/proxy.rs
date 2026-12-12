@@ -332,7 +332,7 @@ async fn handle_request(
                 &code_challenge,
                 &code_challenge_method,
                 &next_csrf,
-                Some("Invalid passcode. Copy the passcode from Supergateway Tray."),
+                Some("Invalid passcode. Copy the passcode from Span."),
             );
             return Ok(html_response(StatusCode::FORBIDDEN, &html));
         }
@@ -781,8 +781,8 @@ fn render_authorize_html(
 </head>
 <body>
   <div class="card">
-    <h1>Authorize Supergateway Access</h1>
-    <div class="muted">An external MCP client is requesting permission to connect to your Supergateway endpoints.</div>
+    <h1>Authorize Span Gateway Access</h1>
+    <div class="muted">An external MCP client is requesting permission to connect to your local endpoints bridged by Span.</div>
     <div class="box">
       <div><strong>Client:</strong> {client}</div>
       <div><strong>Redirect URI:</strong> {redir}</div>
@@ -797,8 +797,8 @@ fn render_authorize_html(
       <input type="hidden" name="state" value="{state_param}">
       <input type="hidden" name="code_challenge" value="{code_challenge}">
       <input type="hidden" name="code_challenge_method" value="{code_challenge_method}">
-      <label for="passcode">Gateway Passcode</label>
-      <input id="passcode" name="passcode" type="password" required autofocus placeholder="Enter passcode from Supergateway Tray">
+      <label for="passcode">Span Passcode</label>
+      <input id="passcode" name="passcode" type="password" required autofocus placeholder="Enter passcode from Span">
       <button type="submit">Approve &amp; Connect</button>
     </form>
   </div>

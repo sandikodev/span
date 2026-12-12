@@ -50,7 +50,7 @@ build_and_run() {
   t1="$(date +%s)"
   cleanup
   echo "[dev] Built in $((t1 - t0))s. Launching GUI..."
-  ./target/debug/supergateway-tray "${APP_ARGS[@]}" &
+  ./target/debug/span "${APP_ARGS[@]}" &
   APP_PID=$!
 }
 

@@ -2,9 +2,9 @@
 
 use cpui::Bitmap;
 use cpui_desktop::{Acquired, SingleInstance};
+use span::app::{APP_ID, SpanApp, main_window_options};
+use span::embedded_icon_png;
 use std::path::PathBuf;
-use supergateway_tray::app::{APP_ID, SupergatewayApp, main_window_options};
-use supergateway_tray::embedded_icon_png;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut minimized = false;
@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let icon = Bitmap::from_png(embedded_icon_png())?;
     let options = main_window_options(icon);
-    let app = SupergatewayApp::new(instance, config_path)?;
+    let app = SpanApp::new(instance, config_path)?;
 
     if minimized {
         cpui::run_in_background(options, app)?;

@@ -1,12 +1,13 @@
 [package]
-name = "supergateway-tray"
+name = "span"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Cross-platform system tray and control center for supercorp-ai/supergateway"
+description = "Local-first native bridge connecting your devices, MCP servers, and AI workflows"
 readme = "README.md"
 license = "MIT"
-keywords = ["mcp", "supergateway", "oauth", "cloudflared", "tray"]
+repository = "https://github.com/sandikodev/span"
+keywords = ["mcp", "span", "supergateway", "oauth2", "cloudflared"]
 categories = ["gui", "command-line-utilities", "development-tools"]
 
 [dependencies]
