@@ -1,0 +1,59 @@
+{
+  "generated_at": "2026-12-14T10:38:44.540438+00:00",
+  "host": "this host (regenerate per host)",
+  "opencode": {
+    "catalog_count": 1604,
+    "free_tier_candidates": [
+      "opencode/big-pickle",
+      "opencode/deepseek-v4.1-flash-free",
+      "opencode/flint-v1.1-free",
+      "opencode/hy4-flash-free",
+      "opencode/iceman-free",
+      "opencode/mimo-v2.6-flash-free",
+      "opencode/muse-ember-1.1-free",
+      "opencode/nemotron-3.5-lightning-free",
+      "opencode/nemotron-3.5-super-vl-free",
+      "opencode/subq-savant-1.4-free",
+      "opencode/tidepool-alpha-free"
+    ],
+    "proven_in_session": [
+      "opencode/muse-ember-1.1-free"
+    ],
+    "note": "catalog presence is not entitlement; verify before pinning"
+  },
+  "antigravity_agy": {
+    "models": [
+      "gemini-4-neon-high",
+      "gemini-4-neon-xhigh",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-low",
+      "gemini-4-carbon-medium",
+      "gemini-4-carbon-high",
+      "gemini-4-carbon-low",
+      "gemini-4-hydrogen-high",
+      "gemini-4-hydrogen-xhigh",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-low",
+      "gemini-pro-orchestrator-neon",
+      "gemini-pro-orchestrator",
+      "gemini-pro-orchestrator-argon",
+      "claude-opus-5-5-low",
+      "claude-opus-5-5-medium",
+      "claude-opus-5-5-high",
+      "claude-sonnet-5-5-low",
+      "claude-sonnet-5-5-medium",
+      "claude-sonnet-5-5-high"
+    ],
+    "settings": {
+      "model": "Gemini 4 Hydrogen (High)",
+      "orchestrator_planner": "Claude Opus 5.5 (High)"
+    },
+    "usage": [
+      "Gemini Models\tWeekly Limit Remaining\t68%\t2026-12-20T10:54:03Z",
+      "Gemini Models\tFive Hour Limit Remaining\t1%\t2026-12-14T10:55:09Z",
+      "Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-21T07:19:36Z",
+      "Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-12-14T12:19:36Z"
+    ],
+    "note": "check 5h quota windows before routing scout work here"
+  }
+}

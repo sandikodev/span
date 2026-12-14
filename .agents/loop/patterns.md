@@ -1,0 +1,26 @@
+# Span Loop — Learned Patterns
+
+Promote a lesson here after it repeats ≥3 times, or immediately when it
+is proven by a passing episode (mark PROVEN with episode id).
+
+## Proven
+
+- [testing] Mock-upstream + raw HTTP tests give deterministic OAuth
+  coverage without network (pattern already in `src/oauth/proxy.rs` tests). PROVEN pre-loop.
+- [platform] One shared PATH prefix for detection AND spawn
+  (`wsl_shell_path_prefix`) — detection must predict launch. PROVEN pre-loop.
+- [status] Health is probed from the service's own signal (tunnel =
+  assigned public URL), never inferred from loopback ports it does
+  not have. Pure merge helpers make this unit-testable. PROVEN ep1
+  (`tunnel_health` in `src/cli/inspect.rs`).
+
+## Candidates (from audit, unproven until an episode passes)
+
+- [config] Anything the supervisor rotates silently at start (keys,
+  tunnel URL) breaks every external consumer; persist or version it.
+- [errors] New code returns typed errors; `Result<_, String>` and
+  `lock().unwrap()` are review blockers in touched files.
+- [oauth] Refresh tokens must not rotate and their expiry must extend
+  on use (persistent linking for Gemini/ChatGPT-class clients).
+- [process] Native targets exec directly without a shell; shell only
+  for WSL/Windows process-tree realities.
