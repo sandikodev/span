@@ -91,10 +91,25 @@ impl OAuthStore {
         };
 
         let state_path = state_dir.join("oauth-state.json");
-        let mut persisted: PersistedState = fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let mut persisted: PersistedState = match fs::read_to_string(&state_path) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    // Loud failure instead of silently discarding every
+                    // client and token: move the corrupt file aside for
+                    // forensics, then fail so the operator can restore.
+                    let backup = state_path.with_extension(format!("json.corrupt-{}", now_secs()));
+                    let _ = fs::rename(&state_path, &backup);
+                    return Err(format!(
+                        "corrupt OAuth state {} (backed up to {}): {e}",
+                        state_path.display(),
+                        backup.display()
+                    ));
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PersistedState::default(),
+            Err(e) => return Err(format!("read OAuth state {}: {e}", state_path.display())),
+        };
 
         let now = now_secs();
         persisted.access_tokens.retain(|_, v| v.expires_at > now);
@@ -203,7 +218,7 @@ impl OAuthStore {
         self.csrf.insert(
             tok.clone(),
             CsrfBinding {
-                expires_at: now + CODE_TTL_SECS,
+                expires_at: now.saturating_add(CODE_TTL_SECS),
                 client_id: client_id.to_string(),
                 redirect_uri: redirect_uri.to_string(),
                 code_challenge: code_challenge.to_string(),
@@ -252,7 +267,7 @@ impl OAuthStore {
                 redirect_uri,
                 scope,
                 code_challenge,
-                expires_at: now + CODE_TTL_SECS,
+                expires_at: now.saturating_add(CODE_TTL_SECS),
             },
         );
         code
@@ -289,7 +304,7 @@ impl OAuthStore {
             TokenRecord {
                 client_id: client_id.to_string(),
                 scope: record.scope.clone(),
-                expires_at: now + ACCESS_TTL_SECS,
+                expires_at: now.saturating_add(ACCESS_TTL_SECS),
                 issued_at: now,
             },
         );
@@ -298,7 +313,7 @@ impl OAuthStore {
             TokenRecord {
                 client_id: client_id.to_string(),
                 scope: record.scope.clone(),
-                expires_at: now + REFRESH_TTL_SECS,
+                expires_at: now.saturating_add(REFRESH_TTL_SECS),
                 issued_at: now,
             },
         );
@@ -339,12 +354,13 @@ impl OAuthStore {
             stored.issued_at = effective;
         }
         let access = random_token(32);
+        let access_expires_at = now.saturating_add(ACCESS_TTL_SECS).min(deadline);
         self.access_tokens.insert(
             access.clone(),
             TokenRecord {
                 client_id: client_id.to_string(),
                 scope: record.scope.clone(),
-                expires_at: now.saturating_add(ACCESS_TTL_SECS).min(deadline),
+                expires_at: access_expires_at,
                 issued_at: now,
             },
         );
@@ -352,7 +368,7 @@ impl OAuthStore {
         Ok((
             access,
             refresh_token.to_string(),
-            ACCESS_TTL_SECS,
+            access_expires_at.saturating_sub(now),
             record.scope,
         ))
     }
@@ -568,6 +584,38 @@ mod tests {
     }
 
     #[test]
+    fn test_load_or_init_rejects_corrupt_state_with_backup() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-corrupt-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("oauth-state.json");
+        fs::write(&state_path, "{not json").unwrap();
+
+        let err = match OAuthStore::load_or_init(&dir) {
+            Ok(_) => panic!("corrupt oauth state must fail loudly, not silently reset"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("corrupt"),
+            "error must be diagnosable, got: {err}"
+        );
+        assert!(!state_path.exists(), "corrupt file must be moved aside");
+        let backups: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("oauth-state.json.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "exactly one backup expected: {backups:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join(&backups[0])).unwrap(),
+            "{not json",
+            "backup must preserve the corrupt bytes for forensics"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_regenerate_passcode_revokes_all_active_tokens() {
         let dir = std::env::temp_dir().join(format!("sg-tray-oauth-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -651,6 +699,29 @@ mod tests {
             record.expires_at,
             deadline,
             now + ACCESS_TTL_SECS
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_refresh_expires_in_reports_actual_remaining_near_deadline() {
+        let (dir, _store, client, _access, refresh) =
+            store_with_refresh_token("expires-in-remaining");
+        let max_age = 6 * REFRESH_TTL_SECS;
+        let now = now_secs();
+        let issued = now - max_age + 60;
+        reseed_refresh_record(&dir, &refresh, |rec| {
+            rec["issued_at"] = issued.into();
+            rec["expires_at"] = (now + 86_400).into();
+        });
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+
+        let (_access, _returned, expires_in, _scope) = store
+            .exchange_refresh(&client.client_id, None, &refresh)
+            .expect("refresh 60s before the absolute deadline must succeed");
+        assert!(
+            expires_in <= 65 && expires_in > 50,
+            "expires_in must report actual remaining seconds (~60), got {expires_in}"
         );
         let _ = fs::remove_dir_all(&dir);
     }

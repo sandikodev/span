@@ -641,6 +641,34 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
     }
 }
 
+#[derive(Serialize)]
+struct ConfigInitReport {
+    path: String,
+    created: bool,
+}
+
+/// `span config init`: write a default config.toml when none exists at
+/// the selected path (never overwrites). Honors the global --config.
+pub fn config_init(cli: &Cli) -> Result<u8, CliError> {
+    let path = cli.config.clone().unwrap_or_else(default_config_toml_path);
+    let created = AppConfig::write_default_config_if_missing(&path).map_err(CliError::failure)?;
+    let report = ConfigInitReport {
+        path: path.display().to_string(),
+        created,
+    };
+    if cli.mode().is_json() {
+        output::print_json("config", &report);
+    } else if created {
+        println!(
+            "created {} (defaults; edit it, then run `span doctor`)",
+            report.path
+        );
+    } else {
+        println!("{} already exists (left untouched)", report.path);
+    }
+    Ok(EXIT_OK)
+}
+
 /// Used by the GUI-agnostic commands to report a configuration summary.
 pub fn config_summary(cfg: &AppConfig) -> String {
     format!(

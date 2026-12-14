@@ -1,0 +1,88 @@
+//! Contract tests for `span config init`.
+//!
+//! Runs the real binary against a temporary XDG_CONFIG_HOME so the
+//! operator's real configuration is untouched. Offline.
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+fn temp_home(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("span-config-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn span_in(home: &Path) -> Command {
+    let mut cmd = Command::cargo_bin("span").expect("span binary is built for integration tests");
+    cmd.env("XDG_CONFIG_HOME", home);
+    cmd
+}
+
+fn parse_json(stdout: &[u8]) -> Value {
+    serde_json::from_slice(stdout).expect("stdout is a JSON envelope")
+}
+
+#[test]
+fn config_init_creates_default_config_exactly_once() {
+    let home = temp_home("init-json");
+    let output = span_in(&home)
+        .args(["config", "init", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "config init failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = parse_json(&output.stdout);
+    assert_eq!(value["command"], "config");
+    assert_eq!(value["data"]["created"], true);
+
+    let path = home.join("span").join("config.toml");
+    assert_eq!(
+        value["data"]["path"].as_str().unwrap_or_default(),
+        path.display().to_string()
+    );
+    let content = std::fs::read_to_string(&path).expect("config file written");
+    assert!(
+        content.contains("supergateway_port = 8000"),
+        "got: {content}"
+    );
+    assert!(content.contains("oauth_port = 8002"), "got: {content}");
+
+    // Second run must not clobber an existing file.
+    std::fs::write(&path, "# operator marker\n").unwrap();
+    let output = span_in(&home)
+        .args(["config", "init", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let value = parse_json(&output.stdout);
+    assert_eq!(value["data"]["created"], false);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# operator marker\n"
+    );
+
+    // And `span info` now reports the config as existing.
+    let output = span_in(&home).args(["info", "--json"]).output().unwrap();
+    assert!(output.status.success());
+    let value = parse_json(&output.stdout);
+    assert_eq!(value["data"]["paths"]["config_exists"], true);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn config_init_human_output_names_path_and_result() {
+    let home = temp_home("init-human");
+    span_in(&home)
+        .args(["config", "init"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("config.toml"))
+        .stdout(predicate::str::contains("created"));
+    let _ = std::fs::remove_dir_all(&home);
+}

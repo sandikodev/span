@@ -135,7 +135,19 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
 - [x] Ep2c-core: symlink reject (incl dangling), handle bounded read
   take(4097)+is_file, non-UTF8/interior-ws reject, conditional fchmod
   + re-stat verify. 5 tests red->green; orchestrator gate 77 passed.
-- [ ] Ep4 audit dispatched `ses_d8b9b5ed1ffeMNcNq2gENTbJO5`.
+- [x] Ep4 audit: **confirm+2** (Ep2c static-symlink/unbounded class +
+  Ep3c access-outlive closed prospectively; residuals -> Ep2c-rest/Ep4b).
+- [x] Ep4b micro-batch: printable-ASCII key validation, unconditional
+  permission verify, honest expires_in, saturating sweep, cfg(unix)
+  test gates. Ep5: `span config init` (+integration tests). Ep6:
+  atomic write_secret_file (0600-at-create, symlink reject, fsync+
+  rename) + corrupt oauth-state loud backup/error. Batch gate: 84 passed.
+- [ ] Deep-sweep mediums -> Ep7: DCR eviction abuse (no evict on
+  unauthenticated register), passcode throttle + CSRF/code caps +
+  weak-passcode floor. Lows: process.rs env-name validation, WSL stop
+  script quoting/pid validation, /tmp predictable files, redirect-uri
+  userinfo parse, forwarded body caps, tunnel extra_args denylist,
+  stop --force TOCTOU re-verify, lifecycle --servers forwarding.
 - Deep sweep (2026-12-14, 4 mediums) -> Ep6 queue: DCR eviction abuse,
   passcode throttle + CSRF/code map caps + weak-passcode floor,
   write_secret_file atomic 0600-at-create + oauth-state corrupt-loud.

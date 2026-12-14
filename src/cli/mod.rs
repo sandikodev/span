@@ -53,6 +53,12 @@ pub struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Write a default config.toml if none exists (never overwrites)
+    Init,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum Command {
     /// Print version and build provenance
     Version,
@@ -89,6 +95,11 @@ pub enum Command {
         #[arg(short, long)]
         follow: bool,
     },
+    /// Inspect or initialize Span configuration
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
     /// Launch the desktop control center (the default when no command is given)
     Ui {
         /// Start minimized to the notification area
@@ -116,6 +127,7 @@ impl Cli {
             Some(Command::Stop { .. }) => "stop",
             Some(Command::Restart { .. }) => "restart",
             Some(Command::Logs { .. }) => "logs",
+            Some(Command::Config { .. }) => "config",
             Some(Command::Ui { .. }) => "ui",
             Some(Command::Supervise) => "supervise",
         }
@@ -193,6 +205,9 @@ fn dispatch(cli: &Cli) -> Result<u8, CliError> {
         Some(Command::Stop { force }) => lifecycle::stop(cli, *force),
         Some(Command::Restart { force }) => lifecycle::restart(cli, *force),
         Some(Command::Logs { lines, follow }) => lifecycle::logs(cli, *lines, *follow),
+        Some(Command::Config { action }) => match action {
+            ConfigAction::Init => inspect::config_init(cli),
+        },
         Some(Command::Ui { minimized }) => launch_ui(cli, *minimized),
         Some(Command::Supervise) => supervise::run(cli),
     }

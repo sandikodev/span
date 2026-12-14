@@ -5,6 +5,10 @@ is proven by a passing episode (mark PROVEN with episode id).
 
 ## Proven
 
+- [secrets] Secret writes are atomic temp+fsync+rename with 0600 at
+  create and symlink rejection at the final path; corrupt persisted
+  state fails loudly with a .corrupt-<ts> backup, never silent-empty.
+  PROVEN ep6 (write_secret_file + load_or_init).
 - [secrets] A persisted secret file must be re-tightened (0600) on
   every load — otherwise a hand-seeded loose file stays loose forever
   once rotation stops self-healing it. PROVEN ep2b. Bounded reads and

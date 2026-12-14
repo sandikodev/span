@@ -942,9 +942,9 @@ fn load_or_create_internal_key(path: &Path) -> Result<String, String> {
     if trimmed.is_empty() {
         return generate(path);
     }
-    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(format!(
-            "internal key {} contains whitespace or control characters",
+            "internal key {} contains non-printable or whitespace characters",
             path.display()
         ));
     }
@@ -954,16 +954,18 @@ fn load_or_create_internal_key(path: &Path) -> Result<String, String> {
         if handle_meta.permissions().mode() & 0o077 != 0 {
             file.set_permissions(fs::Permissions::from_mode(0o600))
                 .map_err(|e| format!("chmod internal key {}: {e}", path.display()))?;
-            let after = file
-                .metadata()
-                .map_err(|e| format!("stat internal key {}: {e}", path.display()))?;
-            if after.permissions().mode() & 0o777 != 0o600 {
-                return Err(format!(
-                    "internal key {} permissions {:o} could not be tightened to 0600",
-                    path.display(),
-                    after.permissions().mode() & 0o777
-                ));
-            }
+        }
+        // Unconditional post-read verify: a file loosened during the
+        // read window must not be returned as a 0600 key.
+        let after = file
+            .metadata()
+            .map_err(|e| format!("stat internal key {}: {e}", path.display()))?;
+        if after.permissions().mode() & 0o777 != 0o600 {
+            return Err(format!(
+                "internal key {} permissions {:o} could not be tightened to 0600",
+                path.display(),
+                after.permissions().mode() & 0o777
+            ));
         }
     }
     Ok(trimmed.to_string())
@@ -1120,6 +1122,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_internal_key_symlink_is_rejected_without_touching_target() {
         let dir =
@@ -1136,8 +1139,6 @@ mod tests {
         let path = dir.join(".internal-api-key");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &path).unwrap();
-        #[cfg(not(unix))]
-        std::fs::write(&path, "seeded-key-value\n").unwrap();
 
         assert!(
             load_or_create_internal_key(&path).is_err(),
@@ -1157,6 +1158,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_internal_key_dangling_symlink_is_rejected_not_generated() {
         let dir =
@@ -1166,8 +1168,6 @@ mod tests {
         let path = dir.join(".internal-api-key");
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("does-not-exist"), &path).unwrap();
-        #[cfg(not(unix))]
-        std::fs::write(&path, "seeded-key-value\n").unwrap();
 
         assert!(
             load_or_create_internal_key(&path).is_err(),
@@ -1205,6 +1205,21 @@ mod tests {
         assert!(
             load_or_create_internal_key(&path).is_err(),
             "interior whitespace/control chars in key must be rejected"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_bom_prefixed_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-key-bom-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".internal-api-key");
+        std::fs::write(&path, "\u{feff}seeded-key-value\n").unwrap();
+
+        assert!(
+            load_or_create_internal_key(&path).is_err(),
+            "non-printable-ASCII key content (BOM) must be rejected"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
