@@ -372,6 +372,31 @@ pub fn cleanup_stale() -> Result<bool, CliError> {
     }
 }
 
+/// `span tunnel login`: browser sign-in for named tunnels.
+pub fn tunnel_login(cli: &Cli) -> Result<u8, CliError> {
+    let status = std::process::Command::new("cloudflared")
+        .args(["tunnel", "login"])
+        .status()
+        .map_err(|e| {
+            CliError::failure(format!(
+                "run cloudflared tunnel login: {e} (install it via `span setup --install-missing`)"
+            ))
+        })?;
+    if cli.mode().is_json() {
+        output::print_json(
+            "tunnel",
+            &serde_json::json!({ "action": "login", "success": status.success() }),
+        );
+    }
+    if status.success() {
+        Ok(EXIT_OK)
+    } else {
+        Err(CliError::failure(format!(
+            "cloudflared tunnel login exited with status {status}"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

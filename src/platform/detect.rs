@@ -291,7 +291,7 @@ pub fn check_tcp_reachable(port: u16, timeout: Duration) -> bool {
 }
 
 pub fn parse_upstream_urls(raw_servers_json: &str) -> Vec<(String, u16)> {
-    let cleaned = crate::config::strip_jsonc_comments_and_trailing_commas(raw_servers_json);
+    let cleaned = crate::servers::strip_jsonc_comments_and_trailing_commas(raw_servers_json);
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
         return Vec::new();
     };

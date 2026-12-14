@@ -10,8 +10,12 @@
 //! * `1` runtime failure (stack did not start, doctor found errors, ...),
 //! * `2` usage or configuration error.
 
-pub mod inspect;
+pub mod config_cmd;
+pub mod doctor;
+pub mod info;
 pub mod lifecycle;
+pub mod setup;
+pub mod status;
 pub mod supervise;
 
 use crate::config::{AppConfig, default_config_toml_path};
@@ -219,20 +223,20 @@ pub fn run() -> ExitCode {
 fn dispatch(cli: &Cli) -> Result<u8, CliError> {
     match &cli.command {
         None => launch_ui(cli, cli.minimized),
-        Some(Command::Version) => inspect::version(cli.mode()),
-        Some(Command::Info) => inspect::info(cli),
-        Some(Command::Status) => inspect::status(cli),
-        Some(Command::Doctor) => inspect::doctor(cli),
+        Some(Command::Version) => info::version(cli.mode()),
+        Some(Command::Info) => info::info(cli),
+        Some(Command::Status) => status::status(cli),
+        Some(Command::Doctor) => doctor::doctor(cli),
         Some(Command::Start { foreground }) => lifecycle::start(cli, *foreground),
         Some(Command::Stop { force }) => lifecycle::stop(cli, *force),
         Some(Command::Restart { force }) => lifecycle::restart(cli, *force),
         Some(Command::Logs { lines, follow }) => lifecycle::logs(cli, *lines, *follow),
-        Some(Command::Setup { install_missing }) => inspect::setup(cli, *install_missing),
+        Some(Command::Setup { install_missing }) => setup::setup(cli, *install_missing),
         Some(Command::Tunnel { action }) => match action {
-            TunnelAction::Login => inspect::tunnel_login(cli),
+            TunnelAction::Login => lifecycle::tunnel_login(cli),
         },
         Some(Command::Config { action }) => match action {
-            ConfigAction::Init => inspect::config_init(cli),
+            ConfigAction::Init => config_cmd::config_init(cli),
         },
         Some(Command::Ui { minimized }) => launch_ui(cli, *minimized),
         Some(Command::Supervise) => supervise::run(cli),

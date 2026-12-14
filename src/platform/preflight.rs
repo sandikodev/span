@@ -1,8 +1,9 @@
-use crate::config::{AppConfig, ServerEndpoint, parse_servers_json};
+use crate::config::AppConfig;
 use crate::platform::detect::{
     ResolvedTarget, SHELL_PATH_PREFIX, check_loopback_port_free, check_tcp_reachable,
     parse_upstream_urls,
 };
+use crate::servers::{ServerEndpoint, parse_servers_json};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -277,7 +278,7 @@ pub fn run_preflight(
                             remediation: None,
                         });
                     }
-                    let cleaned = crate::config::strip_jsonc_comments_and_trailing_commas(&raw);
+                    let cleaned = crate::servers::strip_jsonc_comments_and_trailing_commas(&raw);
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned)
                         && let Some(obj) = val.as_object()
                     {

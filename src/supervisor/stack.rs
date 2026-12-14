@@ -1,12 +1,10 @@
 use crate::config::AppConfig;
 use crate::platform::ResolvedTarget;
-use crate::platform::detect::check_tcp_reachable;
 use crate::platform::preflight::{PreflightReport, TargetEnv};
 use crate::supervisor::process::{CommandSpec, ManagedProcess};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_LOGS: usize = 500;
 
@@ -85,20 +83,20 @@ pub struct StackSnapshot {
     pub log_seq: u64,
 }
 
-struct StackInner {
-    supergateway_state: ServiceState,
-    tunnel_state: ServiceState,
-    supergateway_proc: Option<ManagedProcess>,
-    tunnel_proc: Option<ManagedProcess>,
-    tunnel_url: Option<String>,
-    route_paths: Vec<String>,
-    logs: VecDeque<LogEntry>,
-    log_seq: u64,
+pub(super) struct StackInner {
+    pub(super) supergateway_state: ServiceState,
+    pub(super) tunnel_state: ServiceState,
+    pub(super) supergateway_proc: Option<ManagedProcess>,
+    pub(super) tunnel_proc: Option<ManagedProcess>,
+    pub(super) tunnel_url: Option<String>,
+    pub(super) route_paths: Vec<String>,
+    pub(super) logs: VecDeque<LogEntry>,
+    pub(super) log_seq: u64,
 }
 
 pub struct StackController {
-    inner: Arc<Mutex<StackInner>>,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    pub(super) inner: Arc<Mutex<StackInner>>,
+    pub(super) wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl StackController {
@@ -227,122 +225,26 @@ impl StackController {
         (self.wake)();
     }
 
-    fn start_supergateway(&self, cfg: &AppConfig, target: &ResolvedTarget) -> Result<(), String> {
-        self.stop_service(ServiceId::Supergateway);
-        let target_env = TargetEnv::from(target);
-        let cfg_arg = cfg.config_path.to_string_lossy().into_owned();
-
-        let mut args = vec![
-            "--config".to_string(),
-            cfg_arg,
-            "--host".to_string(),
-            "127.0.0.1".to_string(),
-            "--port".to_string(),
-            cfg.supergateway_port.to_string(),
-        ];
-        args.extend(cfg.supergateway_extra_args.iter().cloned());
-
-        {
-            self.inner.lock().unwrap().supergateway_state = ServiceState::Starting;
-        }
-        (self.wake)();
-
-        let inner_log = Arc::clone(&self.inner);
-        let wake_log = Arc::clone(&self.wake);
-        let inner_exit = Arc::clone(&self.inner);
-        let wake_exit = Arc::clone(&self.wake);
-
-        let mut proc = ManagedProcess::spawn(
-            CommandSpec {
-                target: target_env,
-                program: "supergateway".into(),
-                args,
-                env: vec![],
-            },
-            move |is_err, line| {
-                if line.contains("Listening on port") || line.contains("endpoint:") {
-                    inner_log.lock().unwrap().supergateway_state = ServiceState::Running;
-                }
-                append_log(&inner_log, ServiceId::Supergateway, is_err, line);
-                (wake_log)();
-            },
-            move |code| {
-                let mut g = inner_exit.lock().unwrap();
-                if g.supergateway_state.is_active() {
-                    g.supergateway_state = match code {
-                        Some(0) => ServiceState::Stopped,
-                        _ => ServiceState::Failed(format!("exit code {code:?}")),
-                    };
-                }
-                (wake_exit)();
-            },
-        )?;
-
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let mut ready = false;
-        while Instant::now() < deadline {
-            if proc.is_exited() {
-                let summary = proc
-                    .exit_summary()
-                    .unwrap_or_else(|| "exited during startup".into());
-                self.inner.lock().unwrap().supergateway_state =
-                    ServiceState::Failed(summary.clone());
-                (self.wake)();
-                return Err(format!("Supergateway failed to start ({summary})"));
-            }
-            if check_tcp_reachable(cfg.supergateway_port, Duration::from_millis(120)) {
-                ready = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-
-        if !ready {
-            proc.stop();
-            let err = format!(
-                "Supergateway did not listen on 127.0.0.1:{} within 6s",
-                cfg.supergateway_port
-            );
-            self.inner.lock().unwrap().supergateway_state = ServiceState::Failed(err.clone());
-            (self.wake)();
-            return Err(err);
-        }
-
-        let mut guard = self.inner.lock().unwrap();
-        guard.supergateway_proc = Some(proc);
-        guard.supergateway_state = ServiceState::Running;
-        drop(guard);
-        if !cfg.has_native_supergateway_auth() {
-            self.push_log(
-                ServiceId::Supergateway,
-                false,
-                "Warning: no supergateway API key configured (--apiKey/--apiKeyFile); anyone who can reach the tunnel URL can use your MCP servers.".into(),
-            );
-        }
-        (self.wake)();
-        Ok(())
-    }
-
     fn start_tunnel(
         &self,
         cfg: &AppConfig,
         target: &ResolvedTarget,
         _preflight: &PreflightReport,
     ) -> Result<(), String> {
-        if cfg.tunnel_provider != "cloudflared" {
-            return Err(format!(
-                "unknown tunnel provider '{}'; supported providers: cloudflared",
-                cfg.tunnel_provider
-            ));
-        }
+        let provider = crate::supervisor::tunnel::provider_by_name(&cfg.tunnel_provider)?;
+        let spec = crate::supervisor::tunnel::TunnelSpec {
+            local_port: cfg.supergateway_port,
+            token_file: cfg.tunnel_token_file.clone(),
+            hostname: cfg.tunnel_hostname.clone(),
+            extra_args: cfg.extra_tunnel_args.clone(),
+        };
 
         self.stop_service(ServiceId::Tunnel);
-        let upstream_port = cfg.supergateway_port;
 
         let tunnel_target = TargetEnv::from(target);
 
-        let named_mode = cfg.tunnel_token_file.is_some();
-        let args = tunnel_args(cfg, upstream_port);
+        let named_mode = spec.token_file.is_some();
+        let args = provider.build_args(&spec);
 
         {
             let mut g = self.inner.lock().unwrap();
@@ -356,15 +258,16 @@ impl StackController {
         let inner_exit = Arc::clone(&self.inner);
         let wake_exit = Arc::clone(&self.wake);
 
+        let provider_log = Arc::clone(&provider);
         let proc = ManagedProcess::spawn(
             CommandSpec {
                 target: tunnel_target,
-                program: "cloudflared".into(),
+                program: provider.binary().to_string(),
                 args,
                 env: vec![],
             },
             move |is_err, line| {
-                if let Some(url) = extract_trycloudflare_url(&line) {
+                if let Some(url) = provider_log.extract_url(&line) {
                     let mut g = inner_log.lock().unwrap();
                     g.tunnel_url = Some(url);
                     g.tunnel_state = ServiceState::Running;
@@ -407,7 +310,7 @@ impl StackController {
         Ok(())
     }
 
-    fn push_log(&self, service: ServiceId, is_err: bool, line: String) {
+    pub(super) fn push_log(&self, service: ServiceId, is_err: bool, line: String) {
         append_log(&self.inner, service, is_err, line);
         (self.wake)();
     }
@@ -417,25 +320,6 @@ impl Drop for StackController {
     fn drop(&mut self) {
         self.stop_all();
     }
-}
-
-/// cloudflared arguments for the configured tunnel mode: quick
-/// tunnel (`--url` to the local upstream) by default, or named
-/// tunnel (`run --token-file`) when a token file is configured.
-/// Extra user args are appended verbatim at the end (existing
-/// behavior; the token file itself is never echoed into logs).
-fn tunnel_args(cfg: &AppConfig, upstream_port: u16) -> Vec<String> {
-    let mut args = vec!["tunnel".to_string(), "--no-autoupdate".to_string()];
-    if let Some(token_file) = &cfg.tunnel_token_file {
-        args.push("run".to_string());
-        args.push("--token-file".to_string());
-        args.push(token_file.to_string_lossy().into_owned());
-    } else {
-        args.push("--url".to_string());
-        args.push(format!("http://127.0.0.1:{upstream_port}"));
-    }
-    args.extend(cfg.extra_tunnel_args.iter().cloned());
-    args
 }
 
 pub fn classify_log_level(service: ServiceId, is_stderr: bool, line: &str) -> LogLevel {
@@ -516,7 +400,12 @@ fn format_local_hms() -> String {
     }
 }
 
-fn append_log(inner: &Arc<Mutex<StackInner>>, service: ServiceId, is_err: bool, line: String) {
+pub(super) fn append_log(
+    inner: &Arc<Mutex<StackInner>>,
+    service: ServiceId,
+    is_err: bool,
+    line: String,
+) {
     let level = classify_log_level(service, is_err, &line);
     let mut g = inner.lock().unwrap();
     if g.logs.len() >= MAX_LOGS {
@@ -531,25 +420,10 @@ fn append_log(inner: &Arc<Mutex<StackInner>>, service: ServiceId, is_err: bool, 
     });
 }
 
-pub fn extract_trycloudflare_url(line: &str) -> Option<String> {
-    let idx = line.find("https://")?;
-    let rest = &line[idx..];
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':' | '/')))
-        .unwrap_or(rest.len());
-    let candidate = rest[..end].trim_end_matches('/');
-    let host = candidate.strip_prefix("https://")?;
-    if host.ends_with(".trycloudflare.com") && host.len() > ".trycloudflare.com".len() {
-        Some(candidate.to_string())
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     fn test_controller(dir: &Path) -> StackController {
         let _ = std::fs::remove_dir_all(dir);
@@ -566,65 +440,6 @@ mod tests {
             })),
             wake: Arc::new(|| {}),
         }
-    }
-
-    #[test]
-    fn test_tunnel_args_quick_mode_uses_url() {
-        let cfg = AppConfig::default();
-        let args = tunnel_args(&cfg, cfg.supergateway_port);
-        assert_eq!(
-            args,
-            vec![
-                "tunnel",
-                "--no-autoupdate",
-                "--url",
-                "http://127.0.0.1:8000"
-            ]
-        );
-    }
-
-    #[test]
-    fn test_tunnel_args_named_mode_uses_token_file() {
-        let cfg = AppConfig {
-            tunnel_token_file: Some(PathBuf::from("/span/secrets/cf-token")),
-            ..Default::default()
-        };
-        let args = tunnel_args(&cfg, cfg.supergateway_port);
-        assert_eq!(
-            args,
-            vec![
-                "tunnel",
-                "--no-autoupdate",
-                "run",
-                "--token-file",
-                "/span/secrets/cf-token"
-            ]
-        );
-    }
-
-    #[test]
-    fn test_tunnel_args_preserves_extra_args_at_end() {
-        let cfg = AppConfig {
-            extra_tunnel_args: vec!["--protocol".to_string(), "http2".to_string()],
-            ..Default::default()
-        };
-        let args = tunnel_args(&cfg, 8000);
-        assert_eq!(args.last().map(String::as_str), Some("http2"));
-        assert!(args.contains(&"http://127.0.0.1:8000".to_string()));
-    }
-
-    #[test]
-    fn test_extract_trycloudflare_url() {
-        let banner =
-            "2026-12-12T00:00:00Z INF |  https://bright-river-fox-99.trycloudflare.com          |";
-        assert_eq!(
-            extract_trycloudflare_url(banner).as_deref(),
-            Some("https://bright-river-fox-99.trycloudflare.com")
-        );
-        assert_eq!(
-            extract_trycloudflare_url("Visit https://developers.cloudflare.com/docs"),
-            None
-        );
     }
 
     #[test]

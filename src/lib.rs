@@ -3,6 +3,7 @@ pub mod config;
 pub mod gui;
 pub mod output;
 pub mod platform;
+pub mod servers;
 pub mod state;
 pub mod supervisor;
 

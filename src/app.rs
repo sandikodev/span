@@ -55,7 +55,6 @@ pub struct SpanApp {
     active_tab: AppTab,
     config: AppConfig,
     config_path_input: String,
-    sg_port_input: String,
 
     scan: EnvironmentScan,
     /// Index 0 = Auto (follows scan.recommended), 1.. = explicit available_targets[idx - 1]
@@ -135,7 +134,6 @@ impl SpanApp {
             icon_bitmap,
             active_tab: AppTab::Overview,
             config_path_input: config.config_path.to_string_lossy().into_owned(),
-            sg_port_input: config.supergateway_port.to_string(),
             config,
             scan,
             selected_target_idx: 0,
@@ -184,15 +182,7 @@ impl SpanApp {
     }
 
     fn sync_inputs_to_config(&mut self, save_to_disk: bool) -> Result<(), String> {
-        let sg_port = self
-            .sg_port_input
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|&p| p > 0)
-            .ok_or_else(|| "Supergateway port must be a number between 1 and 65535.".to_string())?;
         self.config.config_path = PathBuf::from(self.config_path_input.trim());
-        self.config.supergateway_port = sg_port;
         if !self.has_multiple_targets() || self.selected_target_idx == 0 {
             self.config.target = TargetPreference::Auto;
         } else {
