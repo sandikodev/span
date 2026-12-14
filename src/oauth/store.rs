@@ -870,6 +870,121 @@ mod tests {
     }
 
     #[test]
+    fn test_register_client_does_not_evict_at_cap() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-dcr-cap-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        let first = store
+            .register_client(
+                "first".into(),
+                vec!["https://example.com/cb".into()],
+                vec!["authorization_code".into()],
+                vec!["code".into()],
+                "none".into(),
+            )
+            .unwrap();
+        for i in 1..MAX_CLIENTS {
+            store
+                .register_client(
+                    format!("client-{i}"),
+                    vec!["https://example.com/cb".into()],
+                    vec!["authorization_code".into()],
+                    vec!["code".into()],
+                    "none".into(),
+                )
+                .unwrap();
+        }
+        let overflow = store.register_client(
+            "overflow".into(),
+            vec!["https://example.com/cb".into()],
+            vec!["authorization_code".into()],
+            vec!["code".into()],
+            "none".into(),
+        );
+        assert!(
+            overflow.is_err(),
+            "registration beyond cap must be rejected"
+        );
+        assert!(
+            store.get_client(&first.client_id).is_some(),
+            "oldest legitimate client must NOT be evicted by unauthenticated registrations"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_register_client_bounds_metadata() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-dcr-bounds-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        let many_redirects: Vec<String> = (0..17)
+            .map(|i| format!("https://example.com/cb{i}"))
+            .collect();
+        assert!(
+            store
+                .register_client(
+                    "greedy".into(),
+                    many_redirects,
+                    vec!["authorization_code".into()],
+                    vec!["code".into()],
+                    "none".into(),
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .register_client(
+                    "x".repeat(129),
+                    vec!["https://example.com/cb".into()],
+                    vec!["authorization_code".into()],
+                    vec!["code".into()],
+                    "none".into(),
+                )
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_passcode_throttle_locks_then_expires() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-throttle-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        assert!(store.passcode_attempt_allowed("1.2.3.4|client"));
+        store.record_passcode_failure("1.2.3.4|client");
+        assert!(!store.passcode_attempt_allowed("1.2.3.4|client"));
+        // Other keys unaffected.
+        assert!(store.passcode_attempt_allowed("5.6.7.8|client"));
+        // After the lock window passes (backdated), allowed again.
+        if let Some(attempt) = store.passcode_attempts.get_mut("1.2.3.4|client") {
+            attempt.locked_until = 0;
+        }
+        assert!(store.passcode_attempt_allowed("1.2.3.4|client"));
+        store.clear_passcode_failures("1.2.3.4|client");
+        assert!(store.passcode_attempt_allowed("1.2.3.4|client"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_or_init_rejects_short_passcode() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-shortpass-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let passcode_path = dir.join(".oauth-passcode");
+        fs::write(&passcode_path, "abc\n").unwrap();
+        let err = match OAuthStore::load_or_init(&dir) {
+            Ok(_) => panic!("short passcode must fail loudly"),
+            Err(e) => e,
+        };
+        assert!(err.contains("too short"), "got: {err}");
+        assert_eq!(fs::read_to_string(&passcode_path).unwrap(), "abc\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_regenerate_passcode_revokes_all_active_tokens() {
         let dir = std::env::temp_dir().join(format!("sg-tray-oauth-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

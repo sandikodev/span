@@ -251,6 +251,16 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   cwd search (process.rs:88); build.rs worktree/reftable watch comment
   overclaim; cwd regression test cleanup guard (detect.rs:591).
 - [ ] Ep7 mediums next (DCR eviction, passcode throttle).
+## Episode 7 - OAuth DCR cap / throttle / passcode floor (FROZEN)
+- Frozen tests in src/oauth/store.rs (fmt-clean, fail-on-base qualified):
+  test_register_client_does_not_evict_at_cap, test_register_client_bounds_metadata,
+  test_passcode_throttle_locks_then_expires, test_load_or_init_rejects_short_passcode.
+- Binding Compromise: critic P1/P2/P3-prime + guardian conditions (doctor
+  passcode-length Error item flipping ok/exit, client-count warning near cap,
+  throttle keyed by client_id only, floor 8 trimmed chars pre-cfg-unix).
+- Scope: src/oauth/store.rs non-test, src/oauth/proxy.rs, src/cli/inspect.rs,
+  README.md. Ep7f files separate. Host supervisor must NOT be restarted.
+
 ## Later (abyss queue, from audit)
 - typed errors per module; lock() helper (49 sites)
 - Mode enum LocalOnly/TunnelOAuth; TunnelProvider Quick|Named
