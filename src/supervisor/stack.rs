@@ -667,13 +667,8 @@ impl StackController {
             TargetEnv::from(target)
         };
 
-        let mut args = vec![
-            "tunnel".to_string(),
-            "--no-autoupdate".to_string(),
-            "--url".to_string(),
-            format!("http://127.0.0.1:{upstream_port}"),
-        ];
-        args.extend(cfg.extra_tunnel_args.clone());
+        let named_mode = cfg.tunnel_token_file.is_some();
+        let args = tunnel_args(cfg, upstream_port);
 
         {
             let mut g = self.inner.lock().unwrap();
@@ -716,7 +711,24 @@ impl StackController {
             },
         )?;
 
-        self.inner.lock().unwrap().tunnel_proc = Some(proc);
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.tunnel_proc = Some(proc);
+            if named_mode {
+                // No trycloudflare URL will ever be parsed from logs;
+                // the configured hostname (if any) is the public URL.
+                guard.tunnel_state = ServiceState::Running;
+                guard.tunnel_url = cfg.tunnel_hostname.as_ref().map(|h| format!("https://{h}"));
+            }
+        }
+        if named_mode {
+            self.push_log(
+                ServiceId::Tunnel,
+                false,
+                "Named tunnel mode (token-file); route configured in the Cloudflare dashboard."
+                    .to_string(),
+            );
+        }
         (self.wake)();
         Ok(())
     }
@@ -731,6 +743,25 @@ impl Drop for StackController {
     fn drop(&mut self) {
         self.stop_all();
     }
+}
+
+/// cloudflared arguments for the configured tunnel mode: quick
+/// tunnel (`--url` to the local upstream) by default, or named
+/// tunnel (`run --token-file`) when a token file is configured.
+/// Extra user args are appended verbatim at the end (existing
+/// behavior; the token file itself is never echoed into logs).
+fn tunnel_args(cfg: &AppConfig, upstream_port: u16) -> Vec<String> {
+    let mut args = vec!["tunnel".to_string(), "--no-autoupdate".to_string()];
+    if let Some(token_file) = &cfg.tunnel_token_file {
+        args.push("run".to_string());
+        args.push("--token-file".to_string());
+        args.push(token_file.to_string_lossy().into_owned());
+    } else {
+        args.push("--url".to_string());
+        args.push(format!("http://127.0.0.1:{upstream_port}"));
+    }
+    args.extend(cfg.extra_tunnel_args.iter().cloned());
+    args
 }
 
 pub fn classify_log_level(service: ServiceId, is_stderr: bool, line: &str) -> LogLevel {
@@ -1222,6 +1253,51 @@ mod tests {
             "non-printable-ASCII key content (BOM) must be rejected"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_tunnel_args_quick_mode_uses_url() {
+        let cfg = AppConfig::default();
+        let args = tunnel_args(&cfg, 8002);
+        assert_eq!(
+            args,
+            vec![
+                "tunnel",
+                "--no-autoupdate",
+                "--url",
+                "http://127.0.0.1:8002"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tunnel_args_named_mode_uses_token_file() {
+        let cfg = AppConfig {
+            tunnel_token_file: Some(PathBuf::from("/span/secrets/cf-token")),
+            ..Default::default()
+        };
+        let args = tunnel_args(&cfg, 8002);
+        assert_eq!(
+            args,
+            vec![
+                "tunnel",
+                "--no-autoupdate",
+                "run",
+                "--token-file",
+                "/span/secrets/cf-token"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tunnel_args_preserves_extra_args_at_end() {
+        let cfg = AppConfig {
+            extra_tunnel_args: vec!["--protocol".to_string(), "http2".to_string()],
+            ..Default::default()
+        };
+        let args = tunnel_args(&cfg, 8000);
+        assert_eq!(args.last().map(String::as_str), Some("http2"));
+        assert!(args.contains(&"http://127.0.0.1:8000".to_string()));
     }
 
     #[test]

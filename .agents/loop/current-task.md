@@ -181,6 +181,13 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   [--install-missing] [--json]`. Gate 98 passed.
 - [ ] Live clean-machine download test (release dry-run); GUI install button.
 
+## Episode 8 — Named tunnel (DONE, reward +2 ceiling)
+- [x] tunnel_token_file/tunnel_hostname config, tunnel_args builder,
+  token-mode Running+hostname in start_tunnel, doctor Named-tunnel
+  item, `span tunnel login`. Tests: 3 tunnel_args. Gate 101 passed.
+- [ ] Live named E2E with real Cloudflare token (release dry-run).
+- [ ] GUI buttons for setup/login (deferred; CLI wizard v1 shipped).
+
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)

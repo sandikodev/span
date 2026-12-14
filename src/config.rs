@@ -34,6 +34,14 @@ pub struct AppConfig {
     pub allow_unauthenticated_tunnel: bool,
     pub extra_tunnel_args: Vec<String>,
     pub external_oauth_passcode_file: Option<PathBuf>,
+    /// Named-tunnel mode: when set, cloudflared runs with
+    /// `--token-file <path>` instead of a quick-tunnel `--url`.
+    /// The token itself lives only in that file (keep it 0600),
+    /// never in config.toml.
+    pub tunnel_token_file: Option<PathBuf>,
+    /// Public hostname of the named tunnel, for display in
+    /// `span status` (the connector URL users share).
+    pub tunnel_hostname: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -47,6 +55,8 @@ impl Default for AppConfig {
             allow_unauthenticated_tunnel: false,
             extra_tunnel_args: Vec::new(),
             external_oauth_passcode_file: None,
+            tunnel_token_file: None,
+            tunnel_hostname: None,
         }
     }
 }
@@ -510,6 +520,8 @@ mod tests {
             allow_unauthenticated_tunnel: false,
             extra_tunnel_args: vec!["--protocol".into(), "http2".into()],
             external_oauth_passcode_file: None,
+            tunnel_token_file: None,
+            tunnel_hostname: None,
         };
         cfg.save_to(&path).unwrap();
         let loaded = AppConfig::load_from(&path).unwrap();

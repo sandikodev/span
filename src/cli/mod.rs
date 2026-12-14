@@ -59,6 +59,12 @@ pub enum ConfigAction {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum TunnelAction {
+    /// Open the Cloudflare browser login flow (named-tunnel origin cert)
+    Login,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum Command {
     /// Print version and build provenance
     Version,
@@ -94,6 +100,11 @@ pub enum Command {
         /// Keep printing new lines as they are written (Ctrl+C to exit)
         #[arg(short, long)]
         follow: bool,
+    },
+    /// Cloudflare Tunnel helpers (browser login for named tunnels)
+    Tunnel {
+        #[command(subcommand)]
+        action: TunnelAction,
     },
     /// Detect required components (Node/Bun, supergateway, cloudflared)
     /// and optionally download missing ones (managed, checksum-verified)
@@ -136,6 +147,7 @@ impl Cli {
             Some(Command::Logs { .. }) => "logs",
             Some(Command::Config { .. }) => "config",
             Some(Command::Setup { .. }) => "setup",
+            Some(Command::Tunnel { .. }) => "tunnel",
             Some(Command::Ui { .. }) => "ui",
             Some(Command::Supervise) => "supervise",
         }
@@ -215,6 +227,9 @@ fn dispatch(cli: &Cli) -> Result<u8, CliError> {
         Some(Command::Restart { force }) => lifecycle::restart(cli, *force),
         Some(Command::Logs { lines, follow }) => lifecycle::logs(cli, *lines, *follow),
         Some(Command::Setup { install_missing }) => inspect::setup(cli, *install_missing),
+        Some(Command::Tunnel { action }) => match action {
+            TunnelAction::Login => inspect::tunnel_login(cli),
+        },
         Some(Command::Config { action }) => match action {
             ConfigAction::Init => inspect::config_init(cli),
         },

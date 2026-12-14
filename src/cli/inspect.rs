@@ -603,6 +603,41 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
         });
     }
 
+    // Named-tunnel token file (Ep8): surface a missing token file as
+    // a Warning instead of letting the tunnel fail silently later.
+    // Aggregates only — the token path is shown, never its content.
+    if let Some(token_path) = &cfg.tunnel_token_file {
+        let (status, detail, remediation) = if token_path.is_file() {
+            let host_note = match &cfg.tunnel_hostname {
+                Some(host) => format!("hostname {host}"),
+                None => "hostname from Cloudflare dashboard".to_string(),
+            };
+            (
+                CheckStatus::Ok,
+                format!(
+                    "named tunnel token file present at {}; {host_note}",
+                    token_path.display()
+                ),
+                None,
+            )
+        } else {
+            (
+                CheckStatus::Warning,
+                format!("tunnel token file missing at {}", token_path.display()),
+                Some(
+                    "Create a tunnel in the Cloudflare ZeroTrust dashboard, save its token to this file (0600), route the hostname to the OAuth port — or run `span tunnel login`."
+                        .to_string(),
+                ),
+            )
+        };
+        items.push(DoctorItem {
+            name: "Named tunnel".to_string(),
+            status: status_label(&status),
+            detail,
+            remediation,
+        });
+    }
+
     let errors = report
         .items
         .iter()
@@ -716,6 +751,35 @@ pub fn setup(cli: &Cli, install_missing: bool) -> Result<u8, CliError> {
         ));
     }
     Ok(EXIT_OK)
+}
+
+/// `span tunnel login`: run `cloudflared tunnel login`, which opens
+/// the Cloudflare browser auth flow and writes the origin certificate
+/// to ~/.cloudflared/cert.pem. Inherits stdio (the URL/findings are
+/// printed by cloudflared itself). Managed cloudflared installs are
+/// on PATH via ensure_managed_path at startup.
+pub fn tunnel_login(cli: &Cli) -> Result<u8, CliError> {
+    let status = std::process::Command::new("cloudflared")
+        .args(["tunnel", "login"])
+        .status()
+        .map_err(|e| {
+            CliError::failure(format!(
+                "run cloudflared tunnel login: {e} (install it via `span setup --install-missing`)"
+            ))
+        })?;
+    if cli.mode().is_json() {
+        output::print_json(
+            "tunnel",
+            &serde_json::json!({ "action": "login", "success": status.success() }),
+        );
+    }
+    if status.success() {
+        Ok(EXIT_OK)
+    } else {
+        Err(CliError::failure(format!(
+            "cloudflared tunnel login exited with status {status}"
+        )))
+    }
 }
 
 /// Used by the GUI-agnostic commands to report a configuration summary.
