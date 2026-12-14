@@ -67,7 +67,7 @@ flowchart LR
     TUN --> AI["AI / MCP Clients<br/>(ChatGPT · Gemini · Claude · Custom)"]
 ```
 
-Span supervises supergateway on `127.0.0.1:8000`, proxies it through the built-in OAuth proxy on `127.0.0.1:8002`, and exposes only the OAuth proxy through a Cloudflare **quick tunnel**. The tunnel URL is extracted from `cloudflared` output and is new on every start — always read the current one from `span status` (there are no named/stable tunnel URLs).
+Span supervises supergateway on `127.0.0.1:8000`, proxies it through the built-in OAuth proxy on `127.0.0.1:8002`, and exposes only the OAuth proxy through a Cloudflare **quick tunnel**. The tunnel URL is extracted from `cloudflared` output and is new on every start — always read the current one from `span status` (for a stable URL that survives restarts, configure a named tunnel via `tunnel_token_file` — see [Connecting a Client](#connecting-a-client)).
 
 ---
 
@@ -118,9 +118,11 @@ Exit codes are part of the contract: `0` success, `1` runtime failure (stack did
 
 ### Prerequisites on the selected target
 
+> Easiest path: `span setup --install-missing` downloads pinned, verified copies of everything below into Span's own folder — no package manager needed. The manual prerequisites follow for those who prefer their own installs (system installs are detected and respected first):
+
 - [`supergateway`](https://github.com/supercorp-ai/supergateway) in `PATH`, plus Node.js (`>= 20`) or Bun in `PATH` (`supergateway` runs on a JS runtime)
 - [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/install-and-setup/installation/) in `PATH`
-- A `servers.json` config — see [Configuration](#configuration). There is no `span config init` command (yet); create the file yourself or use the GUI's **Create Starter servers.json** button.
+- A `servers.json` config — see [Configuration](#configuration). `span config init` writes a default `config.toml` plus a starter `servers.json` (demo folder only, never overwrites); the GUI's **Create Starter** button does the same for `servers.json`.
 
 > **WSL2 note:** detection distinguishes WSL networking modes (`NAT` vs `mirrored`). With `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig`, WSL `cloudflared` can reach the Windows OAuth proxy at `127.0.0.1`; on default NAT mode, install `cloudflared` on Windows too and Span falls back to the Windows `cloudflared`.
 
@@ -282,7 +284,7 @@ On Windows, `span ui` launches the sibling `span-gui` binary so no console windo
 
 ## Roadmap & Vision
 
-Span is now CLI-first: `span status --json`, `span doctor`, `span info`, and supervised `start/stop/restart/logs` ship in the headless core, with `span ui` as an optional presentation layer. The fuller vision — named profiles, OS credential stores, explicit per-operation capability permissions, and modular connectivity providers — is **roadmap, not shipped**: today there are no named profiles, no OS keychain integration (runtime secrets are `0600` files under the config directory), and no named/stable tunnel URLs (quick tunnels only).
+Span is now CLI-first: `span status --json`, `span doctor`, `span info`, and supervised `start/stop/restart/logs` ship in the headless core, with `span ui` as an optional presentation layer. The fuller vision — named profiles, OS credential stores, explicit per-operation capability permissions, and modular connectivity providers — is **roadmap, not shipped**: today there are no named profiles, no OS keychain integration (runtime secrets are `0600` files under the config directory), named tunnels via token file are shipped (quick tunnel remains the zero-config default).
 
 - Read the full product vision, engineering principles, and verified gap analysis in:
   **[docs/brainstorming/2026-12-12-span-vision-and-handoff.md](docs/brainstorming/2026-12-12-span-vision-and-handoff.md)**

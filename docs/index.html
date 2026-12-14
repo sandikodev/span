@@ -56,14 +56,14 @@
   <ol class="steps">
     <li>Download and extract Span (or install the <code>.deb</code> / <code>.msi</code>).</li>
     <li>Run <code>span setup</code> — it detects Node/Bun, supergateway and cloudflared already on your machine.</li>
-    <li>Missing something? <code>span setup --install-missing</code> downloads pinned, checksum-verified copies automatically. No package manager, no admin rights.</li>
+    <li>Missing something? <code>span setup --install-missing</code> downloads pinned copies automatically (Node.js and cloudflared checksum-verified; supergateway integrity-pinned). Needs internet plus curl/tar (usually preinstalled). No package manager, no admin rights.</li>
     <li><code>span start</code> — Span prints your public <code>https://…/mcp</code> URL.</li>
-    <li>Paste that URL into your AI client's custom-MCP connector and approve with the Span passcode shown by <code>span status</code>.</li>
+    <li>Paste that URL into your AI client's custom-MCP connector and approve with the Span passcode from <code>~/.config/span/.oauth-passcode</code> on Span's approval page (never paste the passcode into the AI client).</li>
   </ol>
   <pre>$ span setup --install-missing
 $ span start
-span: stack started … tunnel: https://your-name.trycloudflare.com
-# → paste https://your-name.trycloudflare.com/mcp into ChatGPT / Gemini / Claude connectors</pre>
+span: stack started … tunnel: https://&lt;random-words&gt;.trycloudflare.com
+# → paste https://&lt;random-words&gt;.trycloudflare.com/mcp into ChatGPT / Gemini / Claude connectors</pre>
 
   <h2>Works with your AI client</h2>
   <div class="cards">
@@ -76,8 +76,10 @@ span: stack started … tunnel: https://your-name.trycloudflare.com
   <h2>Private by design</h2>
   <pre>Local endpoint ──► OAuth 2.1 proxy (passcode) ──► Cloudflare Tunnel ──► AI client
    :8000                :8002                      https://…/mcp</pre>
-  <p class="note">Quick tunnels need no Cloudflare account. For a stable URL that survives
-  restarts, run <code>span tunnel login</code> once and save a tunnel token —
+  <p class="note">Quick tunnels need no Cloudflare account (and the URL changes every start).
+  For a stable URL: sign in with <code>span tunnel login</code>, create the tunnel in the
+  Cloudflare dashboard, save its token to a private (0600) file, and set
+  <code>tunnel_token_file</code> + <code>tunnel_hostname</code> in <code>config.toml</code> —
   see the <a href="https://github.com/sandikodev/span#connecting-a-client">README</a>.</p>
 
   <footer>
