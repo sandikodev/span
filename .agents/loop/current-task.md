@@ -63,6 +63,16 @@
   log/rollback on save() failure (currently fail-closed swallow).
 - Process rule from Ep3: Test Engineer fmts BEFORE freeze commit (Ep4+).
 
+## Council v2 — implemented; Ep3b pilot debate IN FLIGHT (2026-12-14)
+- [x] program.md v2 tiered council lane + anti-theater evidence rules +
+  anti-overengineering taxes + metrics hierarchy (committed 73f6d55).
+- [x] span-critic + span-guardian agents; loop-metrics.sh Measurer
+  (scoreboard: 5 episodes, rewards {0:1,+2:4}, tests 51->64, ahead 10).
+- [ ] Pilot debate Ep3b: span-critic `ses_d8bb1b52dffeB56brr4AQ2vdH8` +
+  span-guardian `ses_d8bb1b527ffe77kkj6W6Y6TmHK` dispatched in parallel.
+  Binding Compromise by orchestrator on their return, then fmt-clean
+  freeze commit -> span-repair.
+
 ## Episode 3 — IN FLIGHT (multi-agent dispatch, 2026-12-14)
 Orchestrator = main session. Dispatched in parallel (non-overlapping scopes):
 - span-cartographer `ses_d8bbeb22dffenbA7oXmBpMX4hE` — Ep3 evidence packet (read-only)
