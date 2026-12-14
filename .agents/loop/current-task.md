@@ -188,6 +188,19 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
 - [ ] Live named E2E with real Cloudflare token (release dry-run).
 - [ ] GUI buttons for setup/login (deferred; CLI wizard v1 shipped).
 
+## Episode 7b — Council reconciliation + Windows E2E (DONE, reward +2 ceiling)
+- [x] Critic REJECT + Guardian CONDITIONAL PASS (11 vetoes) -> Binding
+  Compromise implemented: missing-only PATH precedence, integrity-pinned
+  supergateway tarball, Node staging extract, honest doctor remediation,
+  Node<20 warning, starter demo dirs (route stays /), config-init writes
+  starter servers too, uninstall exit2+preserved-external, wizard guards
+  (WSL banner, starter no-clobber, hostname warning, Start gate).
+- [x] Windows VM computer-use E2E (VNC): clean machine -> wizard ->
+  managed install -> starter -> Start All -> Live + public URL verified
+  externally (200 metadata / 401 unauth). Bugs found+fixed live:
+  VCRUNTIME140 (crt-static), .cmd shim resolution (PATHEXT order + cmd /C).
+- [ ] Ep7b audit dispatch; bundled release artifacts in packaging (next).
+
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)

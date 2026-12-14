@@ -77,3 +77,95 @@ fn setup_human_output_lists_components() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn uninstall_dry_run_lists_paths_and_purge_needs_yes() {
+    let home = temp_home("uninstall");
+    let data_home = home.join("data");
+    let config_home = home.join("config");
+    // Pre-seed managed runtimes + user config markers.
+    let runtimes = data_home.join("span").join("runtimes");
+    std::fs::create_dir_all(&runtimes).unwrap();
+    std::fs::write(runtimes.join("marker.txt"), "managed").unwrap();
+    let config_dir = config_home.join("span");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(config_dir.join("config.toml"), "# mine\n").unwrap();
+
+    let mut cmd = span_in(&home);
+    cmd.env("XDG_DATA_HOME", &data_home)
+        .env("XDG_CONFIG_HOME", &config_home);
+
+    let output = cmd
+        .args(["uninstall", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = parse_json(&output.stdout);
+    assert_eq!(value["data"]["dry_run"], true);
+    assert_eq!(value["data"]["purged"], false);
+    let paths: Vec<String> = value["data"]["paths"]
+        .as_array()
+        .expect("paths array")
+        .iter()
+        .map(|p| p["path"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        paths.iter().any(|p| p.contains("runtimes")),
+        "managed runtimes must be listed: {paths:?}"
+    );
+    assert!(
+        runtimes.join("marker.txt").exists(),
+        "dry-run must not delete"
+    );
+
+    // Purge without --yes must refuse.
+    let mut cmd = span_in(&home);
+    cmd.env("XDG_DATA_HOME", &data_home)
+        .env("XDG_CONFIG_HOME", &config_home);
+    let output = cmd
+        .args(["uninstall", "--purge", "--json"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "purge without --yes must refuse");
+    assert!(runtimes.join("marker.txt").exists());
+
+    // Purge with --yes removes managed runtimes AND the config dir.
+    let mut cmd = span_in(&home);
+    cmd.env("XDG_DATA_HOME", &data_home)
+        .env("XDG_CONFIG_HOME", &config_home);
+    let output = cmd
+        .args(["uninstall", "--purge", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "purge failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = parse_json(&output.stdout);
+    assert_eq!(value["data"]["purged"], true);
+    assert!(!runtimes.exists(), "managed runtimes removed");
+    assert!(!config_dir.exists(), "config dir purged");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn uninstall_purge_without_yes_is_usage_error_exit2() {
+    let home = temp_home("uninstall-exit2");
+    let output = span_in(&home)
+        .args(["uninstall", "--purge"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "purge without --yes must be a usage error (exit 2), got {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}

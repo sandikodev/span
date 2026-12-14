@@ -17,8 +17,9 @@
 
 use crate::config::default_app_dir;
 use crate::platform::detect::{ResolvedTarget, resolve_binary_in_target};
+use base64::Engine as _;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,11 @@ use std::process::Command;
 pub const NODE_VERSION: &str = "22.21.0";
 pub const CLOUDFLARED_VERSION: &str = "2026.12.0";
 pub const SUPERGATEWAY_VERSION: &str = "4.4.0";
+/// SRI integrity (sha512, base64) of supergateway-4.4.0.tgz from the
+/// npm registry, pinned in source so a compromised registry response
+/// cannot silently substitute a different tarball.
+pub const SUPERGATEWAY_TARBALL_SHA512_B64: &str =
+    "KTCBdUq8W4EHA2Ll8L96XtngpaLqdc1V70BH11dkUD4EcT63hlv/NBjSSyxshH8QxC03vpSufT8rCTSNV3B9uQ==";
 
 /// Root for Span-managed component installs:
 /// `<data_local>/span/runtimes` (fallback: config dir `runtimes/`).
@@ -38,6 +44,20 @@ pub fn managed_root() -> PathBuf {
 
 pub fn managed_bin_dir() -> PathBuf {
     managed_root().join("bin")
+}
+
+/// Bundled runtimes shipped beside the executable in portable/bundled
+/// release archives (`<exe-dir>/runtimes/`). Highest precedence:
+/// a bundled archive is self-contained and version-pinned by build.
+pub fn bundled_root() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("runtimes")))
+        .unwrap_or_else(|| managed_root().join("bundled"))
+}
+
+fn bundled_present() -> bool {
+    bundled_root().is_dir()
 }
 
 pub fn supergateway_prefix() -> PathBuf {
@@ -97,23 +117,73 @@ pub fn node_bin_dir() -> PathBuf {
     }
 }
 
-/// Directories prepended to PATH so managed components resolve.
-pub fn path_prepend_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![managed_bin_dir()];
+fn supergateway_bin_dir_under(root: &Path) -> PathBuf {
     if cfg!(windows) {
-        dirs.push(supergateway_prefix());
+        root.to_path_buf()
     } else {
-        dirs.push(supergateway_prefix().join("bin"));
+        root.join("bin")
     }
-    dirs.push(node_bin_dir());
-    dirs.into_iter().filter(|d| d.is_dir()).collect()
 }
 
-/// Prepend managed component dirs to this process's PATH (idempotent
-/// enough for startup: duplicates are harmless). Children inherit it,
-/// and the shell PATH prefix used for detection preserves the tail.
+fn node_bin_dir_under(root: &Path) -> PathBuf {
+    let stem = node_archive_stem(std::env::consts::OS, std::env::consts::ARCH)
+        .unwrap_or_else(|| format!("node-v{NODE_VERSION}"));
+    let install = root.join(stem);
+    if cfg!(windows) {
+        install
+    } else {
+        install.join("bin")
+    }
+}
+
+/// Directories to prepend so that only components missing from the
+/// system PATH resolve to bundled/managed copies. Existing system
+/// installs are never shadowed (respect-user-installs): a component
+/// already found keeps winning. Order per component: bundled
+/// (portable archive) before managed (span setup download). Dirs are
+/// returned regardless of current existence so a later in-process
+/// install becomes resolvable without mutating PATH again.
+fn prepend_dirs_for(
+    found_cloudflared: bool,
+    found_supergateway: bool,
+    found_node: bool,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if bundled_present() {
+        roots.push(bundled_root());
+    }
+    roots.push(managed_root());
+    for root in &roots {
+        if !found_cloudflared {
+            dirs.push(root.join("bin"));
+        }
+        if !found_supergateway {
+            dirs.push(supergateway_bin_dir_under(&root.join("supergateway")));
+        }
+        if !found_node {
+            dirs.push(node_bin_dir_under(root));
+        }
+    }
+    dirs
+}
+
+/// All candidate prepend dirs (bundled + managed), regardless of
+/// what is already on PATH. Kept for diagnostics/tests.
+pub fn path_prepend_dirs() -> Vec<PathBuf> {
+    prepend_dirs_for(false, false, false)
+}
+
+/// Prepend managed/bundled dirs for components missing from PATH.
+/// Called only at process entry (cli::run / gui::run) before worker
+/// threads spawn — that is what makes the env mutation sound.
 pub fn ensure_managed_path() {
-    let prepend = path_prepend_dirs();
+    let target = current_target();
+    let found_cloudflared = resolve_binary_in_target(&target, "cloudflared").is_some();
+    let found_supergateway = resolve_binary_in_target(&target, "supergateway").is_some();
+    let found_node = resolve_binary_in_target(&target, "node").is_some()
+        || resolve_binary_in_target(&target, "bun").is_some();
+    let prepend = prepend_dirs_for(found_cloudflared, found_supergateway, found_node);
     if prepend.is_empty() {
         return;
     }
@@ -169,8 +239,15 @@ pub fn parse_shasums_line(text: &str, filename: &str) -> Option<String> {
 }
 
 /// Classify where a resolved component came from.
-pub fn classify_source(path: &Path, managed_root: &Path, home: &Path) -> &'static str {
-    if path.starts_with(managed_root) {
+pub fn classify_source(
+    path: &Path,
+    managed_root: &Path,
+    bundled_root: &Path,
+    home: &Path,
+) -> &'static str {
+    if path.starts_with(bundled_root) {
+        "bundled"
+    } else if path.starts_with(managed_root) {
         "managed"
     } else if path.starts_with(home.join(".local").join("bin")) {
         "user-local"
@@ -199,7 +276,10 @@ fn current_target() -> ResolvedTarget {
 }
 
 fn probe_version(program: &Path) -> Option<String> {
-    let out = Command::new(program).arg("--version").output().ok()?;
+    let out = crate::platform::detect::command_for_program(program)
+        .arg("--version")
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -221,7 +301,7 @@ fn status_for(name: &str, resolved: Option<String>) -> ComponentStatus {
                 name: name.to_string(),
                 found: true,
                 version: probe_version(&path),
-                source: classify_source(&path, &managed_root(), &home).to_string(),
+                source: classify_source(&path, &managed_root(), &bundled_root(), &home).to_string(),
                 path: Some(path_str),
             }
         }
@@ -235,21 +315,47 @@ fn status_for(name: &str, resolved: Option<String>) -> ComponentStatus {
     }
 }
 
-/// Detect all required components for the OS Span runs on.
+fn managed_candidate(name: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for root in [bundled_root(), managed_root()] {
+        match name {
+            "cloudflared" => candidates.push(root.join("bin").join(&exe)),
+            "supergateway" => {
+                candidates.push(
+                    supergateway_bin_dir_under(&root.join("supergateway")).join("supergateway"),
+                );
+                if cfg!(windows) {
+                    candidates.push(root.join("supergateway").join("supergateway.cmd"));
+                }
+            }
+            "node" => candidates.push(node_bin_dir_under(&root).join(&exe)),
+            _ => {}
+        }
+    }
+    candidates.into_iter().find(|c| c.is_file())
+}
+
+fn resolve_or_managed(target: &ResolvedTarget, name: &str) -> Option<String> {
+    resolve_binary_in_target(target, name)
+        .or_else(|| managed_candidate(name).map(|p| p.to_string_lossy().into_owned()))
+}
+
+/// Detect all required components for the OS Span runs on. Managed /
+/// bundled installs are found even when this process's PATH was not
+/// prepended (e.g. detection from a GUI worker thread right after an
+/// install completed), via explicit candidate paths.
 pub fn detect_components() -> Vec<ComponentStatus> {
     let target = current_target();
-    let js = resolve_binary_in_target(&target, "bun")
-        .or_else(|| resolve_binary_in_target(&target, "node"));
+    let js = resolve_or_managed(&target, "bun").or_else(|| resolve_or_managed(&target, "node"));
     vec![
         status_for("node-or-bun", js),
-        status_for(
-            "supergateway",
-            resolve_binary_in_target(&target, "supergateway"),
-        ),
-        status_for(
-            "cloudflared",
-            resolve_binary_in_target(&target, "cloudflared"),
-        ),
+        status_for("supergateway", resolve_or_managed(&target, "supergateway")),
+        status_for("cloudflared", resolve_or_managed(&target, "cloudflared")),
     ]
 }
 
@@ -408,11 +514,35 @@ fn install_node<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> {
     let expected = parse_shasums_line(&shasums, &artifact)
         .ok_or_else(|| format!("{artifact} not found in Node.js SHASUMS256.txt"))?;
     let archive = managed_root().join("downloads").join(&artifact);
+    let node_exe = node_bin_dir().join(if cfg!(windows) { "node.exe" } else { "node" });
+    if node_exe.is_file() {
+        progress("node: managed Node.js already present, skipping download");
+        return Ok(());
+    }
     progress(&format!("node: downloading {artifact}"));
     download(&format!("{base}/{artifact}"), &archive, "Node.js")?;
     verify_sha256(&archive, &expected, &artifact)?;
-    progress("node: extracting");
-    extract_archive(&archive, &managed_root())?;
+    progress("node: extracting to staging");
+    let staging = managed_root().join(format!(".node-extract-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    extract_archive(&archive, &staging)?;
+    let extracted = staging.join(
+        node_archive_stem(std::env::consts::OS, std::env::consts::ARCH)
+            .unwrap_or_else(|| format!("node-v{NODE_VERSION}")),
+    );
+    let dest = node_install_dir();
+    if dest.exists() {
+        fs::remove_dir_all(&dest)
+            .map_err(|e| format!("remove partial node dir {}: {e}", dest.display()))?;
+    }
+    fs::rename(&extracted, &dest).map_err(|e| {
+        format!(
+            "install extracted node {} -> {}: {e}",
+            extracted.display(),
+            dest.display()
+        )
+    })?;
+    let _ = fs::remove_dir_all(&staging);
     let _ = fs::remove_file(&archive);
     progress(&format!(
         "node: installed under {}",
@@ -429,6 +559,22 @@ fn npm_in_dir(bin_dir: &Path) -> PathBuf {
     }
 }
 
+fn sha512_b64_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut hasher = Sha512::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(hasher.finalize()))
+}
+
 fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> {
     let prefix = supergateway_prefix();
     fs::create_dir_all(&prefix).map_err(|e| format!("mkdir {}: {e}", prefix.display()))?;
@@ -440,8 +586,32 @@ fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> 
             npm.display()
         ));
     }
+    // Integrity-pinned tarball: the expected sha512 is a source
+    // constant, so a compromised registry response cannot silently
+    // substitute a different package (same-origin fetch of the hash
+    // would prove nothing).
+    let tarball = managed_root()
+        .join("downloads")
+        .join(format!("supergateway-{SUPERGATEWAY_VERSION}.tgz"));
     progress(&format!(
-        "supergateway: installing supergateway@{SUPERGATEWAY_VERSION} (npm, prefix {})",
+        "supergateway: downloading supergateway@{SUPERGATEWAY_VERSION} tarball (integrity-pinned)"
+    ));
+    download(
+        &format!(
+            "https://registry.npmjs.org/supergateway/-/supergateway-{SUPERGATEWAY_VERSION}.tgz"
+        ),
+        &tarball,
+        "supergateway tarball",
+    )?;
+    let actual = sha512_b64_file(&tarball)?;
+    if actual != SUPERGATEWAY_TARBALL_SHA512_B64 {
+        let _ = fs::remove_file(&tarball);
+        return Err(format!(
+            "supergateway tarball integrity mismatch: expected sha512-{SUPERGATEWAY_TARBALL_SHA512_B64}, got sha512-{actual} (file removed)"
+        ));
+    }
+    progress(&format!(
+        "supergateway: installing from verified tarball (prefix {})",
         prefix.display()
     ));
     let path_var = {
@@ -450,18 +620,25 @@ fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> 
         parts.extend(std::env::split_paths(&existing));
         std::env::join_paths(parts).unwrap_or(existing)
     };
-    let pkg = format!("supergateway@{SUPERGATEWAY_VERSION}");
+    let tarball_str = tarball.to_string_lossy().into_owned();
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
-        c.args(["/C", &npm.to_string_lossy(), "install", "-g", "--prefix"]);
+        c.args([
+            "/C",
+            &npm.to_string_lossy(),
+            "install",
+            "-g",
+            "--ignore-scripts",
+            "--prefix",
+        ]);
         c.arg(&prefix);
-        c.arg(&pkg);
+        c.arg(&tarball_str);
         c
     } else {
         let mut c = Command::new(&npm);
-        c.args(["install", "-g", "--prefix"]);
+        c.args(["install", "-g", "--ignore-scripts", "--prefix"]);
         c.arg(&prefix);
-        c.arg(&pkg);
+        c.arg(&tarball_str);
         c
     };
     cmd.env("PATH", path_var);
@@ -474,6 +651,7 @@ fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> 
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
+    let _ = fs::remove_file(&tarball);
     progress("supergateway: installed");
     Ok(())
 }
@@ -496,8 +674,56 @@ pub fn install_missing<F: FnMut(&str)>(mut progress: F) -> Result<Vec<String>, S
         install_supergateway(&mut progress)?;
         installed.push("supergateway".to_string());
     }
-    ensure_managed_path();
+    // NOTE: no PATH mutation here — install_missing may run on a GUI
+    // worker thread, where set_var would race. Detection falls back
+    // to explicit managed/bundled candidate paths, and spawns pick
+    // the components up from the next process start (startup prepend
+    // already included these dirs unconditionally).
     Ok(installed)
+}
+
+/// Paths `span uninstall` would remove: managed runtimes always,
+/// plus the whole Span config dir (state, tokens, passcodes, keys)
+/// only when purging.
+pub fn uninstall_plan(managed: &Path, config_dir: &Path, purge: bool) -> Vec<PathBuf> {
+    let mut plan = vec![managed.to_path_buf()];
+    if purge {
+        plan.push(config_dir.to_path_buf());
+    }
+    plan
+}
+
+/// Total size of regular files under `path` (symlinks not followed).
+pub fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_dir() {
+        fs::read_dir(path)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| dir_size_bytes(&e.path()))
+                    .sum()
+            })
+            .unwrap_or(0)
+    } else if meta.is_file() {
+        meta.len()
+    } else {
+        0
+    }
+}
+
+/// Remove Span-managed data. Without purge: only the managed
+/// runtimes root. With purge: also the entire config dir.
+pub fn remove_span_data(purge: bool) -> Result<Vec<PathBuf>, String> {
+    let plan = uninstall_plan(&managed_root(), &default_app_dir(), purge);
+    for path in &plan {
+        if path.symlink_metadata().is_ok() {
+            fs::remove_dir_all(path).map_err(|e| format!("remove {}: {e}", path.display()))?;
+        }
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]
@@ -580,13 +806,44 @@ mod tests {
     }
 
     #[test]
+    fn prepend_dirs_only_for_missing_components() {
+        // Everything found on the system: no managed/bundled dirs are
+        // prepended, so existing installs are never shadowed.
+        assert!(prepend_dirs_for(true, true, true).is_empty());
+
+        // Only cloudflared missing: exactly its managed bin dir.
+        let dirs = prepend_dirs_for(false, true, true);
+        assert_eq!(dirs.len(), 1);
+        assert!(dirs[0].ends_with("bin"), "got: {}", dirs[0].display());
+
+        // Node missing also pulls in the node bin dir for supergateway.
+        let dirs = prepend_dirs_for(true, false, false);
+        assert!(
+            dirs.iter()
+                .any(|d| d.to_string_lossy().contains("node-v22.21.0")),
+            "node dir must be prepended when node is missing: {dirs:?}"
+        );
+    }
+
+    #[test]
     fn classify_source_by_path() {
         let managed = Path::new("/data/span/runtimes");
+        let bundled = Path::new("/opt/span/runtimes");
         let home = Path::new("/home/user");
+        assert_eq!(
+            classify_source(
+                Path::new("/opt/span/runtimes/bin/cloudflared"),
+                managed,
+                bundled,
+                home
+            ),
+            "bundled"
+        );
         assert_eq!(
             classify_source(
                 Path::new("/data/span/runtimes/bin/cloudflared"),
                 managed,
+                bundled,
                 home
             ),
             "managed"
@@ -595,12 +852,18 @@ mod tests {
             classify_source(
                 Path::new("/home/user/.local/bin/supergateway"),
                 managed,
+                bundled,
                 home
             ),
             "user-local"
         );
         assert_eq!(
-            classify_source(Path::new("/usr/local/bin/supergateway"), managed, home),
+            classify_source(
+                Path::new("/usr/local/bin/supergateway"),
+                managed,
+                bundled,
+                home
+            ),
             "system"
         );
     }

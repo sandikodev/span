@@ -23,7 +23,7 @@ pub enum OAuthMode {
     Disabled,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub target: TargetPreference,
@@ -42,7 +42,28 @@ pub struct AppConfig {
     /// Public hostname of the named tunnel, for display in
     /// `span status` (the connector URL users share).
     pub tunnel_hostname: Option<String>,
+    /// Path this config was loaded from (set by `load_from`, skipped
+    /// in serde). `save()` writes back here so a GUI launched with
+    /// `--config <custom>` never silently writes the default path.
+    #[serde(skip)]
+    pub source_path: Option<PathBuf>,
 }
+
+impl PartialEq for AppConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.supergateway_port == other.supergateway_port
+            && self.oauth_port == other.oauth_port
+            && self.config_path == other.config_path
+            && self.oauth_mode == other.oauth_mode
+            && self.allow_unauthenticated_tunnel == other.allow_unauthenticated_tunnel
+            && self.extra_tunnel_args == other.extra_tunnel_args
+            && self.external_oauth_passcode_file == other.external_oauth_passcode_file
+            && self.tunnel_token_file == other.tunnel_token_file
+            && self.tunnel_hostname == other.tunnel_hostname
+    }
+}
+impl Eq for AppConfig {}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -57,6 +78,7 @@ impl Default for AppConfig {
             external_oauth_passcode_file: None,
             tunnel_token_file: None,
             tunnel_hostname: None,
+            source_path: None,
         }
     }
 }
@@ -105,11 +127,18 @@ impl AppConfig {
 
     pub fn load_from(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+        let mut cfg: Self =
+            toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
+        cfg.source_path = Some(path.to_path_buf());
+        Ok(cfg)
     }
 
     pub fn save(&self) -> Result<(), String> {
-        self.save_to(&default_config_toml_path())
+        let path = self
+            .source_path
+            .clone()
+            .unwrap_or_else(default_config_toml_path);
+        self.save_to(&path)
     }
 
     /// Write the default configuration to `path` only when no file is
@@ -152,6 +181,37 @@ impl AppConfig {
                 }
             }
             Err(e) => Err(format!("stat {}: {e}", path.display())),
+        }
+    }
+
+    /// Write the starter servers.json to `path` only when missing.
+    /// Returns true when written. Uses create_new so a racing creator
+    /// (or a planted symlink) is never clobbered/followed.
+    pub fn write_starter_servers_if_missing(path: &Path) -> Result<bool, String> {
+        if path.symlink_metadata().is_ok() {
+            return Ok(false);
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        let os_hint = if cfg!(windows) { "windows" } else { "linux" };
+        let content = starter_servers_json(os_hint);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        match opts.open(path) {
+            Ok(mut file) => {
+                use std::io::Write as _;
+                match file.write_all(content.as_bytes()) {
+                    Ok(()) => Ok(true),
+                    Err(e) => {
+                        drop(file);
+                        let _ = fs::remove_file(path);
+                        Err(format!("write {}: {e}", path.display()))
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(format!("write {}: {e}", path.display())),
         }
     }
 
@@ -425,13 +485,13 @@ pub fn starter_servers_json(os_hint: &str) -> String {
         r#"    "filesystem": {
       "path": "/",
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\Public\\SpanDemo"]
     }"#
     } else {
         r#"    "filesystem": {
       "path": "/",
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/span-demo"]
     }"#
     };
 
@@ -522,6 +582,7 @@ mod tests {
             external_oauth_passcode_file: None,
             tunnel_token_file: None,
             tunnel_hostname: None,
+            source_path: None,
         };
         cfg.save_to(&path).unwrap();
         let loaded = AppConfig::load_from(&path).unwrap();
@@ -571,6 +632,23 @@ mod tests {
         assert!(parse_servers_json("{}").is_err());
         assert!(parse_servers_json("{\"mcpServers\":{}}").is_err());
         assert!(parse_servers_json("not json").is_err());
+    }
+
+    #[test]
+    fn test_starter_windows_demo_dir_is_narrow() {
+        let win = starter_servers_json("windows");
+        // The entry "path" is the HTTP route prefix (must stay "/");
+        // the exposed folder belongs in the server args only.
+        assert!(
+            win.contains("\"path\": \"/\""),
+            "route path must stay / so the endpoint is /mcp, got: {win}"
+        );
+        assert!(
+            win.contains("SpanDemo"),
+            "windows starter args must point at the labelled demo dir, got: {win}"
+        );
+        let linux = starter_servers_json("linux");
+        assert!(linux.contains("/tmp/span-demo"), "got: {linux}");
     }
 
     #[test]

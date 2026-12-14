@@ -27,6 +27,7 @@ fn start_timeout() -> Duration {
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|secs| *secs > 0)
+        .map(|secs| secs.min(3600))
         .unwrap_or(START_TIMEOUT_DEFAULT);
     Duration::from_secs(secs)
 }
@@ -77,6 +78,9 @@ pub fn start(cli: &Cli, foreground: bool) -> Result<u8, CliError> {
     command.arg("supervise");
     if let Some(config) = &cli.config {
         command.arg("--config").arg(config);
+    }
+    if let Some(servers) = &cli.servers {
+        command.arg("--servers").arg(servers);
     }
     command
         .stdin(Stdio::null())

@@ -53,6 +53,9 @@ struct SharedBg {
     async_toast: Option<ToastNotice>,
     starting_all: bool,
     busy_service: Option<ServiceId>,
+    install_busy: bool,
+    install_lines: Vec<String>,
+    install_result: Option<Result<Vec<String>, String>>,
 }
 
 pub struct SpanApp {
@@ -95,6 +98,19 @@ pub struct SpanApp {
     last_tray_signature: String,
 
     bg: Arc<Mutex<SharedBg>>,
+
+    // First-run onboarding wizard (shown only when neither a config
+    // nor a servers.json exists yet; reopenable from the Setup tab).
+    show_onboarding: bool,
+    onboarding_components: Vec<crate::platform::runtime::ComponentStatus>,
+    install_busy: bool,
+    install_lines: Vec<String>,
+}
+
+/// True when Span has never been configured on this machine: no
+/// config.toml and no servers.json at the configured path yet.
+fn needs_onboarding(config_toml_exists: bool, servers_exists: bool) -> bool {
+    !config_toml_exists && !servers_exists
 }
 
 impl SpanApp {
@@ -122,6 +138,9 @@ impl SpanApp {
             async_toast: None,
             starting_all: false,
             busy_service: None,
+            install_busy: false,
+            install_lines: Vec::new(),
+            install_result: None,
         }));
 
         let bg_wake = Arc::clone(&bg);
@@ -158,6 +177,15 @@ impl SpanApp {
 
         let snapshot = stack.snapshot();
         let passcode_buf = stack.passcode(&config).unwrap_or_default();
+        let show_onboarding = needs_onboarding(
+            crate::config::default_config_toml_path().exists(),
+            config.config_path.exists(),
+        );
+        let onboarding_components = if show_onboarding {
+            crate::platform::runtime::detect_components()
+        } else {
+            Vec::new()
+        };
 
         let mut app = Self {
             instance,
@@ -193,6 +221,10 @@ impl SpanApp {
             last_log_count: 0,
             last_tray_signature: String::new(),
             bg,
+            show_onboarding,
+            onboarding_components,
+            install_busy: false,
+            install_lines: Vec::new(),
         };
 
         app.trigger_preflight(true);
@@ -263,7 +295,7 @@ impl SpanApp {
         }
         self.passcode_buf = self.stack.passcode(&self.config).unwrap_or_default();
         if save_to_disk {
-            let _ = self.config.save();
+            self.config.save()?;
         }
         Ok(())
     }
@@ -309,6 +341,43 @@ impl SpanApp {
                     g.preflight = Some(report);
                     g.preflight_busy = false;
                 }
+                g.waker.clone()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+    }
+
+    fn start_component_install(&mut self) {
+        if self.install_busy {
+            return;
+        }
+        self.install_busy = true;
+        self.install_lines.clear();
+        {
+            let mut g = self.bg.lock().unwrap();
+            g.install_busy = true;
+            g.install_lines.clear();
+            g.install_result = None;
+        }
+        let bg = Arc::clone(&self.bg);
+        thread::spawn(move || {
+            let progress_bg = Arc::clone(&bg);
+            let result = crate::platform::runtime::install_missing(|line| {
+                let waker = {
+                    let mut g = progress_bg.lock().unwrap();
+                    g.install_lines.push(line.to_string());
+                    g.waker.clone()
+                };
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            });
+            let waker = {
+                let mut g = bg.lock().unwrap();
+                g.install_busy = false;
+                g.install_result = Some(result);
                 g.waker.clone()
             };
             if let Some(w) = waker {
@@ -620,6 +689,7 @@ impl SpanApp {
 
 impl App for SpanApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
+        let mut install_completed = false;
         {
             let mut g = self.bg.lock().unwrap();
             if g.waker.is_none() {
@@ -668,7 +738,28 @@ impl App for SpanApp {
             }
             self.starting_all = g.starting_all;
             self.busy_service = g.busy_service;
+            if !g.install_lines.is_empty() {
+                let lines = std::mem::take(&mut g.install_lines);
+                self.install_lines.extend(lines);
+            }
+            if let Some(result) = g.install_result.take() {
+                match result {
+                    Ok(names) => {
+                        self.pending_toast = Some(ToastNotice {
+                            text: format!("Installed: {}", names.join(", ")),
+                            tone: Tone::Success,
+                        });
+                        self.onboarding_components = crate::platform::runtime::detect_components();
+                        install_completed = true;
+                    }
+                    Err(err) => self.last_error = Some(err),
+                }
+            }
+            self.install_busy = g.install_busy;
             self.preflight_busy = g.preflight_busy || g.starting_all || g.busy_service.is_some();
+        }
+        if install_completed {
+            self.trigger_preflight(true);
         }
 
         if !app.windows().is_empty() {
@@ -787,6 +878,11 @@ impl App for SpanApp {
         }
 
         self.snapshot = self.stack.snapshot();
+
+        if self.show_onboarding {
+            self.render_onboarding(ui);
+            return;
+        }
 
         ui.column().fill().p(14).gap(10).children(|ui| {
             self.render_header(ui);
@@ -1283,9 +1379,153 @@ impl SpanApp {
         });
     }
 
+    fn render_onboarding(&mut self, ui: &mut Ui<'_>) {
+        let components = self.onboarding_components.clone();
+        let all_found = !components.is_empty() && components.iter().all(|c| c.found);
+        ui.column().fill().p(18).gap(12).children(|ui| {
+            ui.text("Welcome to Span").font_semibold();
+            ui.text(
+                "Span connects ChatGPT, Gemini and Claude to MCP servers on this machine \
+                 through a secure tunnel. This wizard takes you from zero to connected — \
+                 nothing is installed system-wide, and downloads go to Span's own managed folder.",
+            )
+            .text_sm()
+            .muted();
+
+            ui.card().w_fill().p(12).gap(8).children(|ui| {
+                ui.text("Components on this machine").font_semibold();
+                for c in &components {
+                    let state = if c.found { "found" } else { "missing" };
+                    let detail = match (&c.version, &c.path) {
+                        (Some(v), Some(p)) => format!("{state} · {v} · {p}"),
+                        _ => format!("{state} · {}", c.source),
+                    };
+                    ui.text(format!("{} — {} [{}]", c.name, detail, c.source))
+                        .text_sm()
+                        .mono();
+                }
+                if matches!(self.current_target(), ResolvedTarget::Wsl { .. }) {
+                    ui.text(
+                        "Your target is a WSL distro: components must be installed \
+                         inside the distro, not on Windows. Managed download is \
+                         unavailable for WSL targets — see the Preflight tab.",
+                    )
+                    .text_sm()
+                    .muted();
+                } else if all_found {
+                    ui.text(
+                        "All components already present — nothing to download. \
+                         Found runtimes are used as-is; Span won't update or remove them.",
+                    )
+                    .text_sm()
+                    .muted();
+                } else if ui
+                    .button(if self.install_busy {
+                        "Installing…"
+                    } else {
+                        "Install missing components"
+                    })
+                    .primary()
+                    .clicked()
+                {
+                    self.start_component_install();
+                }
+                ui.text(
+                    "Downloads need internet plus curl and tar (usually preinstalled). \
+                     Managed installs land in Span's own folder; system installs are not changed.",
+                )
+                .text_sm()
+                .muted();
+                for line in self.install_lines.iter().rev().take(6).rev() {
+                    ui.text(line).text_sm().mono();
+                }
+            });
+
+            ui.card().w_fill().p(12).gap(8).children(|ui| {
+                ui.text("Tunnel").font_semibold();
+                ui.text(
+                    "Quick tunnel (default): no account needed. Its URL changes on every \
+                     start, so reconnect your AI client after each restart. Named tunnel: \
+                     stable URL via a free Cloudflare account — run `span tunnel login` \
+                     in a terminal when you want one.",
+                )
+                .text_sm()
+                .muted();
+                if self.config.tunnel_token_file.is_some() && self.config.tunnel_hostname.is_none()
+                {
+                    ui.text(
+                        "Named tunnel token configured but no hostname — set \
+                         tunnel_hostname in config.toml so Span can show your \
+                         stable URL to clients.",
+                    )
+                    .text_sm()
+                    .muted();
+                }
+            });
+
+            ui.text(format!(
+                "Starter config target: {} (written only if missing; demo folder only)",
+                self.config_path_input
+            ))
+            .text_sm()
+            .muted();
+            ui.row().w_fill().gap(8).children(|ui| {
+                if ui
+                    .button("Create starter configuration")
+                    .outline()
+                    .clicked()
+                {
+                    let starter_target = std::path::PathBuf::from(self.config_path_input.trim());
+                    if !self.config_path_input.trim().is_empty() && starter_target.exists() {
+                        self.pending_toast = Some(ToastNotice {
+                            text: "Starter config already exists — left untouched".into(),
+                            tone: Tone::Warning,
+                        });
+                    } else {
+                        self.create_starter_config();
+                    }
+                    let _ = crate::config::AppConfig::write_default_config_if_missing(
+                        &crate::config::default_config_toml_path(),
+                    );
+                    self.onboarding_components = crate::platform::runtime::detect_components();
+                }
+                if ui.button("Start Span").primary().clicked() {
+                    let (_, _, err_cnt) = self.preflight_issue_counts();
+                    if err_cnt > 0 {
+                        self.pending_toast = Some(ToastNotice {
+                            text: "Fix the Preflight errors first — see the Preflight tab".into(),
+                            tone: Tone::Warning,
+                        });
+                    } else {
+                        self.show_onboarding = false;
+                        self.start_all();
+                    }
+                }
+                if ui.button("Skip for now").outline().clicked() {
+                    self.show_onboarding = false;
+                }
+            });
+        });
+    }
+
     fn render_setup_tab(&mut self, ui: &mut Ui<'_>) {
         ui.scroll().fill().children(|ui| {
             ui.column().w_fill().gap(10).children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    if ui
+                        .button("Setup wizard")
+                        .small()
+                        .outline()
+                        .icon(IconName::Plus)
+                        .clicked()
+                    {
+                        self.onboarding_components = crate::platform::runtime::detect_components();
+                        self.show_onboarding = true;
+                    }
+                    ui.text("First-run onboarding: components, starter config, start")
+                        .text_sm()
+                        .muted();
+                });
                 // 1. Execution Target Card (no redundant Auto selector when only 1 target exists)
                 ui.card().w_fill().p(12).gap(8).children(|ui| {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -1321,6 +1561,13 @@ impl SpanApp {
                             ui.badge(self.current_target().label()).primary();
                             ui.text("Single local runtime detected").text_sm().muted();
                         });
+                    }
+                    if matches!(self.current_target(), ResolvedTarget::Wsl { .. }) {
+                        ui.text(
+                            "WSL target: paths inside servers.json must exist inside the distro (e.g. /home/<user>/...), not Windows paths.",
+                        )
+                        .text_sm()
+                        .muted();
                     }
                 });
 
@@ -1816,5 +2063,18 @@ fn copy_fallback_if_hidden(
         *pending = Some(text.to_string());
         *opening_window = true;
         app.open_window(Window::MAIN, main_window_options(icon.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_onboarding;
+
+    #[test]
+    fn onboarding_only_when_nothing_configured_yet() {
+        assert!(needs_onboarding(false, false));
+        assert!(!needs_onboarding(true, false));
+        assert!(!needs_onboarding(false, true));
+        assert!(!needs_onboarding(true, true));
     }
 }

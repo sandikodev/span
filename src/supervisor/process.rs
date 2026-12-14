@@ -85,7 +85,9 @@ impl ManagedProcess {
         let mut wsl_pid_file = None;
         let mut cmd = match &spec.target {
             TargetEnv::WindowsNative => {
-                let mut c = Command::new(&spec.program);
+                let mut c = crate::platform::detect::command_for_program(
+                    &crate::platform::detect::resolve_program_on_path(&spec.program),
+                );
                 c.args(&spec.args);
                 for (k, v) in &spec.env {
                     c.env(k, v);

@@ -73,7 +73,9 @@ impl CommandRunner for OsCommandRunner {
     fn run(&self, target: &TargetEnv, program: &str, args: &[&str]) -> CmdResult {
         match target {
             TargetEnv::WindowsNative => {
-                let mut cmd = Command::new(program);
+                let mut cmd = crate::platform::detect::command_for_program(
+                    &crate::platform::detect::resolve_program_on_path(program),
+                );
                 cmd.args(args);
                 #[cfg(windows)]
                 {
@@ -160,6 +162,16 @@ pub fn shell_join(program: &str, args: &[&str]) -> String {
     parts.join(" ")
 }
 
+/// Major version from `node --version` output ("v22.21.0" -> 22).
+pub fn node_major(version_stdout: &str) -> Option<u64> {
+    let trimmed = version_stdout
+        .trim()
+        .trim_start_matches('v')
+        .trim_start_matches('V');
+    let major = trimmed.split('.').next()?;
+    major.parse::<u64>().ok()
+}
+
 pub fn run_preflight(
     cfg: &AppConfig,
     target: &ResolvedTarget,
@@ -181,18 +193,30 @@ pub fn run_preflight(
             remediation: None,
         });
     } else if node_res.ok {
+        // Node below the >= 20 floor is a Warning, not green: the
+        // managed installer pins Node 22, so say so plainly.
+        let (status, remediation) = match node_major(&node_res.stdout) {
+            Some(major) if major < 20 => (
+                CheckStatus::Warning,
+                Some(
+                    "Run `span setup --install-missing` for pinned Node 22, or upgrade Node to >= 20."
+                        .to_string(),
+                ),
+            ),
+            _ => (CheckStatus::Ok, None),
+        };
         items.push(PreflightItem {
             name: "JS Runtime".into(),
-            status: CheckStatus::Ok,
+            status,
             detail: format!("node {}", node_res.stdout.trim()),
-            remediation: None,
+            remediation,
         });
     } else {
         items.push(PreflightItem {
             name: "JS Runtime".into(),
             status: CheckStatus::Error,
             detail: "Neither node nor bun was found in PATH".into(),
-            remediation: Some("Install Node.js >= 20 or Bun on the selected target.".into()),
+            remediation: Some("Run `span setup --install-missing` (pinned, checksum-verified), or install Node.js >= 20 / Bun manually.".into()),
         });
     }
 
@@ -211,7 +235,8 @@ pub fn run_preflight(
             status: CheckStatus::Error,
             detail: non_empty(&sg_res.stderr, "supergateway command not found"),
             remediation: Some(
-                "Install with `npm install -g supergateway` or link dist/index.js in PATH.".into(),
+                "Run `span setup --install-missing` (pinned supergateway@4.4.0, integrity-verified), or install supergateway manually."
+                    .into(),
             ),
         });
     }
@@ -261,7 +286,7 @@ pub fn run_preflight(
                     status: CheckStatus::Error,
                     detail: non_empty(&cf_res.stderr, "cloudflared not found"),
                     remediation: Some(
-                        "Install cloudflared from Cloudflare releases or your package manager."
+                        "Run `span setup --install-missing` (pinned cloudflared, digest-verified), or install cloudflared manually."
                             .into(),
                     ),
                 });
@@ -508,6 +533,15 @@ mod tests {
             config_path: PathBuf::from("/tmp/servers.json"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn test_node_major_parses_version_output() {
+        assert_eq!(node_major("v22.21.0"), Some(22));
+        assert_eq!(node_major("v18.19.0\n"), Some(18));
+        assert_eq!(node_major("v20"), Some(20));
+        assert_eq!(node_major("garbage"), None);
+        assert_eq!(node_major(""), None);
     }
 
     #[test]

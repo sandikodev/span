@@ -2,7 +2,7 @@ use crate::config::TargetPreference;
 use std::env;
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -298,6 +298,64 @@ pub fn wsl_shell_path_prefix() -> &'static str {
 /// Uses the same PATH prefix as the supervisor's shell invocations so detection
 /// matches what Span will actually launch (`~/.bun/bin`, `~/.local/bin`, nvm,
 /// fnm, Homebrew, and the inherited `PATH`).
+/// Resolve a program name against explicit PATH dirs, honoring
+/// Windows PATHEXT-style extensions (.exe/.cmd/.bat). This matters
+/// for npm shims: `supergateway` on Windows is a `supergateway.cmd`
+/// file, and CreateProcess will not execute the extensionless JS
+/// entry directly — while `where.exe` happily reports it found.
+pub fn resolve_in_dirs(program: &str, dirs: &[PathBuf]) -> PathBuf {
+    let as_is = PathBuf::from(program);
+    if program.contains('/') || program.contains('\\') || as_is.is_file() {
+        return as_is;
+    }
+    // Windows: .exe/.cmd/.bat BEFORE the bare name — npm shims ship
+    // both an extensionless JS entry (not CreateProcess-able) and a
+    // .cmd wrapper; the wrapper must win.
+    let exts: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat", ""]
+    } else {
+        &[""]
+    };
+    for dir in dirs {
+        for ext in exts {
+            let candidate = dir.join(format!("{program}{ext}"));
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    as_is
+}
+
+/// Resolve a program name against the inherited PATH (see
+/// `resolve_in_dirs`). Unknown names fall back to the bare program
+/// so the OS error path stays the familiar "not found".
+pub fn resolve_program_on_path(program: &str) -> PathBuf {
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default();
+    resolve_in_dirs(program, &dirs)
+}
+
+/// Build a Command for a resolved program path. Windows cannot
+/// CreateProcess a `.cmd`/`.bat` shim directly (npm installs
+/// `supergateway` that way), so those are wrapped in `cmd /C`.
+pub fn command_for_program(program: &Path) -> Command {
+    let is_batch = program
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+        .unwrap_or(false);
+    if cfg!(windows) && is_batch {
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C");
+        cmd.arg(program);
+        cmd
+    } else {
+        Command::new(program)
+    }
+}
+
 pub fn resolve_binary_in_target(target: &ResolvedTarget, bin: &str) -> Option<String> {
     let quoted_bin = crate::platform::preflight::shell_quote(bin);
     let script = format!("{}; command -v {quoted_bin}", wsl_shell_path_prefix());
@@ -468,6 +526,32 @@ mod tests {
                 mirrored_networking: true
             }
         );
+    }
+
+    #[test]
+    fn test_resolve_in_dirs_prefers_cmd_shim_on_windows_layout() {
+        let dir = std::env::temp_dir().join(format!("span-resolve-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("supergateway.cmd"), "@echo off\r\n").unwrap();
+        fs::write(dir.join("supergateway"), "#!/usr/bin/env node\n").unwrap();
+        let found = resolve_in_dirs("supergateway", std::slice::from_ref(&dir));
+        // On Windows the .cmd shim must win; elsewhere the bare
+        // extensionless entry is the executable.
+        if cfg!(windows) {
+            assert!(
+                found.ends_with("supergateway.cmd"),
+                "got: {}",
+                found.display()
+            );
+        } else {
+            assert!(found.ends_with("supergateway"), "got: {}", found.display());
+        }
+        assert_eq!(
+            resolve_in_dirs("definitely-missing-binary-xyz", std::slice::from_ref(&dir)),
+            PathBuf::from("definitely-missing-binary-xyz")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
