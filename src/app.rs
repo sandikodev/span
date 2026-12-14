@@ -1481,8 +1481,26 @@ impl SpanApp {
                             text: "Starter config already exists — left untouched".into(),
                             tone: Tone::Warning,
                         });
-                    } else {
+                    } else if matches!(self.current_target(), ResolvedTarget::Wsl { .. }) {
                         self.create_starter_config();
+                    } else {
+                        match crate::config::AppConfig::write_starter_servers_if_missing(
+                            &starter_target,
+                        ) {
+                            Ok(true) => {
+                                self.pending_toast = Some(ToastNotice {
+                                    text: "Starter config created (demo folder only)".into(),
+                                    tone: Tone::Success,
+                                });
+                            }
+                            Ok(false) => {
+                                self.pending_toast = Some(ToastNotice {
+                                    text: "Starter config already exists — left untouched".into(),
+                                    tone: Tone::Warning,
+                                });
+                            }
+                            Err(e) => self.last_error = Some(e),
+                        }
                     }
                     let _ = crate::config::AppConfig::write_default_config_if_missing(
                         &crate::config::default_config_toml_path(),

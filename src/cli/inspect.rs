@@ -15,6 +15,7 @@ use crate::platform::preflight::{CheckStatus, CommandRunner, OsCommandRunner, ru
 use crate::platform::{ResolvedTarget, TargetEnv};
 use crate::state::Presence;
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const SCHEMA_VERSION: u32 = crate::output::SCHEMA_VERSION;
@@ -730,10 +731,17 @@ struct ConfigInitReport {
 pub fn config_init(cli: &Cli) -> Result<u8, CliError> {
     let path = cli.config.clone().unwrap_or_else(default_config_toml_path);
     let created = AppConfig::write_default_config_if_missing(&path).map_err(CliError::failure)?;
-    let servers_path = cli
-        .servers
-        .clone()
-        .unwrap_or_else(|| AppConfig::default().config_path);
+    // Starter servers.json goes where the (existing or just-written)
+    // config.toml points, unless --servers overrides explicitly.
+    let servers_path = if let Some(servers) = &cli.servers {
+        servers.clone()
+    } else if path.exists() {
+        AppConfig::load_from(&path)
+            .map(|cfg| cfg.config_path)
+            .unwrap_or_else(|_| AppConfig::default().config_path)
+    } else {
+        AppConfig::default().config_path
+    };
     let servers_created =
         AppConfig::write_starter_servers_if_missing(&servers_path).map_err(CliError::failure)?;
     let report = ConfigInitReport {
@@ -776,11 +784,16 @@ pub fn setup(cli: &Cli, install_missing: bool) -> Result<u8, CliError> {
     }
     let components = crate::platform::runtime::detect_components();
     let all_found = components.iter().all(|c| c.found);
+    let still_missing = install_missing && !all_found;
     if cli.mode().is_json() {
-        output::print_json(
-            "setup",
-            &serde_json::json!({ "components": components, "installed": installed }),
-        );
+        // Exactly one envelope: on the still-missing error path the
+        // error envelope (printed by main) is the only output.
+        if !still_missing {
+            output::print_json(
+                "setup",
+                &serde_json::json!({ "components": components, "installed": installed }),
+            );
+        }
     } else {
         for c in &components {
             let state = if c.found { "found  " } else { "MISSING" };
@@ -802,11 +815,154 @@ pub fn setup(cli: &Cli, install_missing: bool) -> Result<u8, CliError> {
             );
         }
     }
-    if install_missing && !all_found {
+    if still_missing {
         return Err(CliError::failure(
             "required components still missing after install attempt; see output above",
         ));
     }
+    Ok(EXIT_OK)
+}
+
+#[derive(Clone, Serialize)]
+struct UninstallPath {
+    path: String,
+    exists: bool,
+    size_bytes: u64,
+}
+
+#[derive(Serialize)]
+struct UninstallReport {
+    dry_run: bool,
+    purged: bool,
+    paths: Vec<UninstallPath>,
+    /// External user files (e.g. Cloudflare tunnel token) that purge
+    /// deliberately does NOT delete.
+    preserved_external: Vec<String>,
+    /// Candidate external files found INSIDE the purge roots: these
+    /// are deleted with the purge (never reported as preserved).
+    deleted_in_plan: Vec<String>,
+}
+
+/// `span uninstall`: remove Span-managed runtimes; with `--purge
+/// --yes` also remove the whole config dir (state, tokens,
+/// passcodes, keys). Refuses while the supervisor is running
+/// (it would recreate state immediately). System/bundled runtimes
+/// outside Span-managed dirs are never touched.
+pub fn uninstall(cli: &Cli, dry_run: bool, purge: bool, yes: bool) -> Result<u8, CliError> {
+    let check_not_running = || -> Result<(), CliError> {
+        match crate::state::inspect() {
+            Ok((crate::state::Presence::Running, _)) => Err(CliError::failure(
+                "Span supervisor is running; run `span stop` first",
+            )),
+            Ok(_) => Ok(()),
+            Err(e) => Err(CliError::failure(e)),
+        }
+    };
+    check_not_running()?;
+    let plan = crate::platform::runtime::uninstall_plan(
+        &crate::platform::runtime::managed_root(),
+        &default_app_dir(),
+        purge,
+    );
+    // Classify external secret files against the plan roots BEFORE
+    // deleting anything: only truly-outside files are preserved;
+    // files inside the purge roots are reported as deleted.
+    let loaded_cfg = cli.load_config().ok();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(cfg) = &loaded_cfg {
+        if let Some(p) = &cfg.tunnel_token_file {
+            candidates.push(p.clone());
+        }
+        if let Some(p) = &cfg.external_oauth_passcode_file {
+            candidates.push(p.clone());
+        }
+    }
+    let absolutize = |p: &Path| {
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(p))
+                .unwrap_or_else(|_| p.to_path_buf())
+        }
+    };
+    let (preserved_abs, deleted_abs): (Vec<PathBuf>, Vec<PathBuf>) = candidates
+        .iter()
+        .map(|c| absolutize(c))
+        .partition(|abs| !plan.iter().any(|root| abs.starts_with(root)));
+    let preserved_external: Vec<String> = preserved_abs
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let deleted_in_plan: Vec<String> = deleted_abs
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    // Snapshot the listing BEFORE any deletion so the final report
+    // describes what was removed, not the empty aftermath.
+    let snapshot: Vec<UninstallPath> = plan
+        .iter()
+        .map(|p| UninstallPath {
+            size_bytes: crate::platform::runtime::dir_size_bytes(p),
+            exists: p.symlink_metadata().is_ok(),
+            path: p.display().to_string(),
+        })
+        .collect();
+    let print_report = |report: &UninstallReport| {
+        if cli.mode().is_json() {
+            output::print_json("uninstall", report);
+        } else {
+            for entry in &report.paths {
+                println!(
+                    "{} ({}, {} bytes)",
+                    entry.path,
+                    if entry.exists { "present" } else { "absent" },
+                    entry.size_bytes
+                );
+            }
+            if purge {
+                println!(
+                    "warning: purge deletes settings, passcode and ALL client tokens — every AI client must sign in again; this cannot be undone."
+                );
+            }
+            for ext in &report.preserved_external {
+                println!("preserved (external, not deleted): {ext}");
+            }
+            for gone in &report.deleted_in_plan {
+                println!("will be deleted (inside purge area): {gone}");
+            }
+            if report.purged {
+                println!("removed Span-managed data");
+            }
+        }
+    };
+    let mut report = UninstallReport {
+        dry_run,
+        purged: false,
+        paths: snapshot,
+        preserved_external,
+        deleted_in_plan,
+    };
+    if dry_run {
+        print_report(&report);
+        return Ok(EXIT_OK);
+    }
+    if purge && !yes {
+        // JSON mode: only the error envelope (printed by main), no
+        // success envelope before it.
+        if !cli.mode().is_json() {
+            print_report(&report);
+        }
+        return Err(CliError::usage(
+            "refusing to purge user data without --yes (state, tokens and passcodes would be deleted)",
+        ));
+    }
+    // Re-inspect immediately before removal (TOCTOU shrink): a
+    // supervisor started after the first check must block deletion.
+    check_not_running()?;
+    crate::platform::runtime::remove_span_data(purge).map_err(CliError::failure)?;
+    report.purged = true;
+    print_report(&report);
     Ok(EXIT_OK)
 }
 
@@ -837,105 +993,6 @@ pub fn tunnel_login(cli: &Cli) -> Result<u8, CliError> {
             "cloudflared tunnel login exited with status {status}"
         )))
     }
-}
-
-#[derive(Serialize)]
-struct UninstallPath {
-    path: String,
-    exists: bool,
-    size_bytes: u64,
-}
-
-#[derive(Serialize)]
-struct UninstallReport {
-    dry_run: bool,
-    purged: bool,
-    paths: Vec<UninstallPath>,
-    /// External user files (e.g. Cloudflare tunnel token) that purge
-    /// deliberately does NOT delete.
-    preserved_external: Vec<String>,
-}
-
-/// `span uninstall`: remove Span-managed runtimes; with `--purge
-/// --yes` also remove the whole config dir (state, tokens,
-/// passcodes, keys). Refuses while the supervisor is running
-/// (it would recreate state immediately). System/bundled runtimes
-/// outside Span-managed dirs are never touched.
-pub fn uninstall(cli: &Cli, dry_run: bool, purge: bool, yes: bool) -> Result<u8, CliError> {
-    match crate::state::inspect() {
-        Ok((crate::state::Presence::Running, _)) => {
-            return Err(CliError::failure(
-                "Span supervisor is running; run `span stop` first",
-            ));
-        }
-        Ok(_) => {}
-        Err(e) => return Err(CliError::failure(e)),
-    }
-    let plan = crate::platform::runtime::uninstall_plan(
-        &crate::platform::runtime::managed_root(),
-        &default_app_dir(),
-        purge,
-    );
-    let preserved_external: Vec<String> = if purge {
-        cli.load_config()
-            .ok()
-            .and_then(|cfg| cfg.tunnel_token_file)
-            .map(|p| vec![p.display().to_string()])
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let print_plan = |purged: bool| {
-        let report = UninstallReport {
-            dry_run,
-            purged,
-            preserved_external: preserved_external.clone(),
-            paths: plan
-                .iter()
-                .map(|p| UninstallPath {
-                    size_bytes: crate::platform::runtime::dir_size_bytes(p),
-                    exists: p.symlink_metadata().is_ok(),
-                    path: p.display().to_string(),
-                })
-                .collect(),
-        };
-        if cli.mode().is_json() {
-            output::print_json("uninstall", &report);
-        } else {
-            for entry in &report.paths {
-                println!(
-                    "{} ({}, {} bytes)",
-                    entry.path,
-                    if entry.exists { "present" } else { "absent" },
-                    entry.size_bytes
-                );
-            }
-            if purge {
-                println!(
-                    "warning: purge deletes settings, passcode and ALL client tokens — every AI client must sign in again; this cannot be undone."
-                );
-            }
-            for ext in &report.preserved_external {
-                println!("preserved (external, not deleted): {ext}");
-            }
-            if purged {
-                println!("removed Span-managed data");
-            }
-        }
-    };
-    if dry_run {
-        print_plan(false);
-        return Ok(EXIT_OK);
-    }
-    if purge && !yes {
-        print_plan(false);
-        return Err(CliError::usage(
-            "refusing to purge user data without --yes (state, tokens and passcodes would be deleted)",
-        ));
-    }
-    crate::platform::runtime::remove_span_data(purge).map_err(CliError::failure)?;
-    print_plan(true);
-    Ok(EXIT_OK)
 }
 
 /// Used by the GUI-agnostic commands to report a configuration summary.

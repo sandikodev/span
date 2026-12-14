@@ -194,6 +194,15 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
+        // The starter exposes the per-user demo dir; create it
+        // owner-only so the filesystem server has a valid target.
+        let demo = demo_dir();
+        fs::create_dir_all(&demo).map_err(|e| format!("mkdir {}: {e}", demo.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&demo, fs::Permissions::from_mode(0o700));
+        }
         let os_hint = if cfg!(windows) { "windows" } else { "linux" };
         let content = starter_servers_json(os_hint);
         let mut opts = fs::OpenOptions::new();
@@ -480,34 +489,34 @@ pub fn parse_servers_json(raw: &str) -> Result<Vec<ServerEndpoint>, String> {
     Ok(endpoints)
 }
 
-pub fn starter_servers_json(os_hint: &str) -> String {
-    let example_cmd = if os_hint.eq_ignore_ascii_case("windows") {
-        r#"    "filesystem": {
-      "path": "/",
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\Public\\SpanDemo"]
-    }"#
-    } else {
-        r#"    "filesystem": {
-      "path": "/",
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/span-demo"]
-    }"#
-    };
+/// Per-user demo directory exposed by the starter filesystem server.
+/// Lives under the Span data dir (not a shared location like /tmp or
+/// a public users folder) so another local user cannot pre-plant it.
+pub fn demo_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .map(|d| d.join("span").join("demo"))
+        .unwrap_or_else(|| default_app_dir().join("demo"))
+}
 
-    format!(
-        r#"{{
-  "port": 8000,
-  "host": "127.0.0.1",
-  "outputTransport": "streamableHttp",
-  "stateful": true,
-  "healthEndpoint": ["/healthz"],
-  "mcpServers": {{
-{example_cmd}
-  }}
-}}
-"#
-    )
+pub fn starter_servers_json(_os_hint: &str) -> String {
+    // The entry "path" is the HTTP route prefix and must stay "/";
+    // the exposed folder belongs only in the server args.
+    let demo_str = demo_dir().to_string_lossy().into_owned();
+    let demo_json =
+        serde_json::to_string(&demo_str).unwrap_or_else(|_| "\"/tmp/span-demo\"".to_string());
+    let example_cmd = format!(
+        "    \"filesystem\": {{\n      \"path\": \"/\",\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"@modelcontextprotocol/server-filesystem\", {demo_json}]\n    }}"
+    );
+    let mut out = String::from("{\n");
+    out.push_str("  \"port\": 8000,\n");
+    out.push_str("  \"host\": \"127.0.0.1\",\n");
+    out.push_str("  \"outputTransport\": \"streamableHttp\",\n");
+    out.push_str("  \"stateful\": true,\n");
+    out.push_str("  \"healthEndpoint\": [\"/healthz\"],\n");
+    out.push_str("  \"mcpServers\": {\n");
+    out.push_str(&example_cmd);
+    out.push_str("\n  }\n}\n");
+    out
 }
 
 #[cfg(test)]
@@ -644,11 +653,18 @@ mod tests {
             "route path must stay / so the endpoint is /mcp, got: {win}"
         );
         assert!(
-            win.contains("SpanDemo"),
-            "windows starter args must point at the labelled demo dir, got: {win}"
+            win.contains("demo"),
+            "windows starter args must point at the per-user demo dir, got: {win}"
+        );
+        assert!(
+            !win.contains("Public"),
+            "demo dir must be per-user, not a shared location, got: {win}"
         );
         let linux = starter_servers_json("linux");
-        assert!(linux.contains("/tmp/span-demo"), "got: {linux}");
+        assert!(
+            linux.contains("demo") && linux.contains("\"path\": \"/\""),
+            "linux starter: demo dir in args, route stays /, got: {linux}"
+        );
     }
 
     #[test]

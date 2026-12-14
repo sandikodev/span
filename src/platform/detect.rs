@@ -340,6 +340,40 @@ pub fn resolve_program_on_path(program: &str) -> PathBuf {
 /// Build a Command for a resolved program path. Windows cannot
 /// CreateProcess a `.cmd`/`.bat` shim directly (npm installs
 /// `supergateway` that way), so those are wrapped in `cmd /C`.
+/// Locate the JS entry point behind an npm shim:
+/// `<prefix>/supergateway.cmd` -> `<prefix>/node_modules/supergateway/dist/index.js`
+/// (Windows) or `<prefix>/bin/supergateway` ->
+/// `<prefix>/lib/node_modules/supergateway/dist/index.js` (Unix).
+/// Spawning `node <entry>` directly bypasses cmd.exe reparsing of
+/// arguments entirely (BatBadBut-class quoting bugs).
+pub fn node_entry_for_shim(shim: &Path) -> Option<PathBuf> {
+    let stem = shim.file_stem()?.to_str()?.to_string();
+    let parent = shim.parent()?;
+    let mut candidates = vec![
+        parent
+            .join("node_modules")
+            .join(&stem)
+            .join("dist")
+            .join("index.js"),
+    ];
+    if let Some(gp) = parent.parent() {
+        candidates.push(
+            gp.join("lib")
+                .join("node_modules")
+                .join(&stem)
+                .join("dist")
+                .join("index.js"),
+        );
+        candidates.push(
+            gp.join("node_modules")
+                .join(&stem)
+                .join("dist")
+                .join("index.js"),
+        );
+    }
+    candidates.into_iter().find(|c| c.is_file())
+}
+
 pub fn command_for_program(program: &Path) -> Command {
     let is_batch = program
         .extension()
@@ -347,6 +381,21 @@ pub fn command_for_program(program: &Path) -> Command {
         .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
         .unwrap_or(false);
     if cfg!(windows) && is_batch {
+        if let Some(entry) = node_entry_for_shim(program) {
+            let node = {
+                let p = resolve_program_on_path("node");
+                if p.is_file() {
+                    p
+                } else if let Some(c) = crate::platform::runtime::managed_candidate("node") {
+                    c
+                } else {
+                    p
+                }
+            };
+            let mut cmd = Command::new(node);
+            cmd.arg(entry);
+            return cmd;
+        }
         let mut cmd = Command::new("cmd");
         cmd.arg("/C");
         cmd.arg(program);

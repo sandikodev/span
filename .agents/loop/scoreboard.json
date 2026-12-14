@@ -1,16 +1,16 @@
 {
-  "episodes": 16,
+  "episodes": 18,
   "rewards": {
     "0": 1,
-    "2": 15
+    "2": 17
   },
-  "tests_latest": 107,
-  "tests_delta_total": 56,
-  "commits_ahead_origin": "0",
+  "tests_latest": 113,
+  "tests_delta_total": 62,
+  "commits_ahead_origin": "1",
   "god_modules_loc": [
     [
       "src/app.rs",
-      2080
+      2098
     ],
     [
       "src/supervisor/stack.rs",
@@ -21,14 +21,14 @@
       1324
     ],
     [
-      "src/oauth/proxy.rs",
-      1048
+      "src/cli/inspect.rs",
+      1086
     ],
     [
-      "src/cli/inspect.rs",
-      953
+      "src/oauth/proxy.rs",
+      1048
     ]
   ],
-  "unwrap_sites_src": 213,
+  "unwrap_sites_src": 220,
   "note": "mutants kill-rate: not yet measured (baseline episode pending)"
 }

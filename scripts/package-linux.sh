@@ -73,7 +73,7 @@ cp "$DEB" "$DIST/"
 
 if command -v cargo-xwin >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-msvc'; then
     step "Cross-building release binaries (Windows MSVC)"
-    cargo xwin build --release --locked --target x86_64-pc-windows-msvc
+    RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --locked --target x86_64-pc-windows-msvc
 
     win_stage="$(mktemp -d)"
     trap 'rm -rf "$stage" "$win_stage"' EXIT

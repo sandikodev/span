@@ -16,7 +16,9 @@
 //! download targets the native OS.
 
 use crate::config::default_app_dir;
-use crate::platform::detect::{ResolvedTarget, resolve_binary_in_target};
+pub use crate::platform::detect::node_entry_for_shim;
+use crate::platform::detect::{ResolvedTarget, resolve_binary_in_target, resolve_in_dirs};
+use crate::platform::preflight::node_major;
 use base64::Engine as _;
 use serde::Serialize;
 use sha2::{Digest, Sha256, Sha512};
@@ -181,8 +183,9 @@ pub fn ensure_managed_path() {
     let target = current_target();
     let found_cloudflared = resolve_binary_in_target(&target, "cloudflared").is_some();
     let found_supergateway = resolve_binary_in_target(&target, "supergateway").is_some();
-    let found_node = resolve_binary_in_target(&target, "node").is_some()
-        || resolve_binary_in_target(&target, "bun").is_some();
+    // Version-aware: only Node >= 20 counts as found; an older Node
+    // does not satisfy the floor, so managed/bundled dirs prepend.
+    let found_node = system_node_major().is_some_and(|major| major >= 20);
     let prepend = prepend_dirs_for(found_cloudflared, found_supergateway, found_node);
     if prepend.is_empty() {
         return;
@@ -315,29 +318,20 @@ fn status_for(name: &str, resolved: Option<String>) -> ComponentStatus {
     }
 }
 
-fn managed_candidate(name: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
+pub(crate) fn managed_candidate(name: &str) -> Option<PathBuf> {
+    let dirs: Vec<PathBuf> = match name {
+        "cloudflared" => vec![bundled_root().join("bin"), managed_bin_dir()],
+        "supergateway" => vec![
+            supergateway_bin_dir_under(&bundled_root().join("supergateway")),
+            supergateway_bin_dir_under(&supergateway_prefix()),
+            bundled_root(),
+            supergateway_prefix(),
+        ],
+        "node" => vec![node_bin_dir_under(&bundled_root()), node_bin_dir()],
+        _ => Vec::new(),
     };
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for root in [bundled_root(), managed_root()] {
-        match name {
-            "cloudflared" => candidates.push(root.join("bin").join(&exe)),
-            "supergateway" => {
-                candidates.push(
-                    supergateway_bin_dir_under(&root.join("supergateway")).join("supergateway"),
-                );
-                if cfg!(windows) {
-                    candidates.push(root.join("supergateway").join("supergateway.cmd"));
-                }
-            }
-            "node" => candidates.push(node_bin_dir_under(&root).join(&exe)),
-            _ => {}
-        }
-    }
-    candidates.into_iter().find(|c| c.is_file())
+    let found = resolve_in_dirs(name, &dirs);
+    if found.is_file() { Some(found) } else { None }
 }
 
 fn resolve_or_managed(target: &ResolvedTarget, name: &str) -> Option<String> {
@@ -575,21 +569,96 @@ fn sha512_b64_file(path: &Path) -> Result<String, String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(hasher.finalize()))
 }
 
+fn collect_tree_packages(dir: &Path, out: &mut Vec<(String, String)>, depth: u32) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if entry.file_name() == ".bin" {
+                continue;
+            }
+            collect_tree_packages(&path, out, depth + 1);
+        } else if entry.file_name() == "package.json"
+            && let Ok(text) = fs::read_to_string(&path)
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let version = value.get("version").and_then(|v| v.as_str()).unwrap_or("");
+            if !name.is_empty() {
+                out.push((name.to_string(), version.to_string()));
+            }
+        }
+    }
+}
+
+/// Record the resolved dependency tree actually installed (names +
+/// versions). The supergateway tarball itself is integrity-pinned;
+/// its npm-resolved dependencies are recorded here for audit rather
+/// than pinned ahead of time.
+fn write_tree_manifest(prefix: &Path) -> Result<usize, String> {
+    let mut packages: Vec<(String, String)> = Vec::new();
+    for root in [
+        prefix.join("lib").join("node_modules"),
+        prefix.join("node_modules"),
+    ] {
+        if root.is_dir() {
+            collect_tree_packages(&root, &mut packages, 0);
+        }
+    }
+    packages.sort();
+    packages.dedup();
+    let doc = serde_json::json!({
+        "supergateway": SUPERGATEWAY_VERSION,
+        "tarball_sha512": SUPERGATEWAY_TARBALL_SHA512_B64,
+        "packages": packages
+            .iter()
+            .map(|(name, version)| serde_json::json!({ "name": name, "version": version }))
+            .collect::<Vec<_>>(),
+    });
+    let manifest = managed_root().join("supergateway-tree.json");
+    fs::write(
+        &manifest,
+        serde_json::to_string_pretty(&doc).unwrap_or_default(),
+    )
+    .map_err(|e| format!("write tree manifest {}: {e}", manifest.display()))?;
+    Ok(packages.len())
+}
+
 fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> {
     let prefix = supergateway_prefix();
     fs::create_dir_all(&prefix).map_err(|e| format!("mkdir {}: {e}", prefix.display()))?;
-    let node_bin = node_bin_dir();
-    let npm = npm_in_dir(&node_bin);
-    if !npm.exists() {
+    // Resolve npm: managed Node first, then the sibling npm of a
+    // system Node that already satisfies the version floor.
+    let managed_npm = npm_in_dir(&node_bin_dir());
+    let (npm, node_bin_for_path) = if managed_npm.exists() {
+        (managed_npm, node_bin_dir())
+    } else if let Some(sys_node) = resolve_binary_in_target(&current_target(), "node") {
+        let dir = Path::new(&sys_node)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default();
+        (npm_in_dir(&dir), dir)
+    } else {
+        return Err(
+            "npm not found (no managed Node and no system Node); run `span setup --install-missing`"
+                .to_string(),
+        );
+    };
+    if !npm.exists() && !cfg!(windows) {
         return Err(format!(
-            "npm not found at {}; Node.js managed install incomplete",
+            "npm not found at {}; Node.js install incomplete",
             npm.display()
         ));
     }
     // Integrity-pinned tarball: the expected sha512 is a source
     // constant, so a compromised registry response cannot silently
-    // substitute a different package (same-origin fetch of the hash
-    // would prove nothing).
+    // substitute a different package. Dependencies are resolved by
+    // npm at install time and recorded in supergateway-tree.json.
     let tarball = managed_root()
         .join("downloads")
         .join(format!("supergateway-{SUPERGATEWAY_VERSION}.tgz"));
@@ -616,7 +685,7 @@ fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> 
     ));
     let path_var = {
         let existing = std::env::var_os("PATH").unwrap_or_default();
-        let mut parts = vec![node_bin.clone()];
+        let mut parts = vec![node_bin_for_path.clone()];
         parts.extend(std::env::split_paths(&existing));
         std::env::join_paths(parts).unwrap_or(existing)
     };
@@ -652,8 +721,28 @@ fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> 
         ));
     }
     let _ = fs::remove_file(&tarball);
+    match write_tree_manifest(&prefix) {
+        Ok(count) => progress(&format!(
+            "supergateway: dependency tree recorded ({count} packages)"
+        )),
+        Err(e) => progress(&format!("supergateway: warning: {e}")),
+    }
     progress("supergateway: installed");
     Ok(())
+}
+
+/// True when the currently resolvable Node cannot run the managed
+/// supergateway install (npm shims are Node scripts): Node missing,
+/// unparsable, or below the >= 20 floor. Bun does not substitute —
+/// the pinned Node tarball is what npm/supergateway shims execute on.
+pub fn needs_managed_node(node_major: Option<u64>) -> bool {
+    !matches!(node_major, Some(major) if major >= 20)
+}
+
+fn system_node_major() -> Option<u64> {
+    let path = resolve_binary_in_target(&current_target(), "node")?;
+    let version = probe_version(Path::new(&path))?;
+    node_major(&version)
 }
 
 /// Install every missing required component (managed, checksum-verified).
@@ -667,7 +756,10 @@ pub fn install_missing<F: FnMut(&str)>(mut progress: F) -> Result<Vec<String>, S
         installed.push("cloudflared".to_string());
     }
     if missing("supergateway") {
-        if missing("node-or-bun") {
+        // Version-aware gate: an old Node (<20) satisfies detection
+        // for display, but npm/supergateway shims need Node >= 20 —
+        // install the pinned Node in that case (and when absent).
+        if needs_managed_node(system_node_major()) {
             install_node(&mut progress)?;
             installed.push("node".to_string());
         }
@@ -823,6 +915,55 @@ mod tests {
                 .any(|d| d.to_string_lossy().contains("node-v22.21.0")),
             "node dir must be prepended when node is missing: {dirs:?}"
         );
+    }
+
+    #[test]
+    fn needs_managed_node_version_gate() {
+        assert!(needs_managed_node(None));
+        assert!(needs_managed_node(Some(18)));
+        assert!(needs_managed_node(Some(19)));
+        assert!(!needs_managed_node(Some(20)));
+        assert!(!needs_managed_node(Some(22)));
+    }
+
+    #[test]
+    fn node_entry_for_shim_finds_js_entry_in_npm_layouts() {
+        let dir = std::env::temp_dir().join(format!("span-shim-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // Windows npm layout: <prefix>/supergateway.cmd +
+        // <prefix>/node_modules/supergateway/dist/index.js
+        let entry = dir
+            .join("node_modules")
+            .join("supergateway")
+            .join("dist")
+            .join("index.js");
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        fs::write(&entry, "// entry\n").unwrap();
+        let shim = dir.join("supergateway.cmd");
+        fs::write(&shim, "@echo off\r\n").unwrap();
+        assert_eq!(node_entry_for_shim(&shim), Some(entry.clone()));
+
+        // Unix prefix layout: <prefix>/bin/supergateway +
+        // <prefix>/lib/node_modules/supergateway/dist/index.js
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let unix_shim = bin.join("supergateway");
+        fs::write(&unix_shim, "#!/usr/bin/env node\n").unwrap();
+        let unix_entry = dir
+            .join("lib")
+            .join("node_modules")
+            .join("supergateway")
+            .join("dist")
+            .join("index.js");
+        fs::create_dir_all(unix_entry.parent().unwrap()).unwrap();
+        fs::write(&unix_entry, "// entry\n").unwrap();
+        assert_eq!(node_entry_for_shim(&unix_shim), Some(unix_entry));
+
+        assert_eq!(
+            node_entry_for_shim(Path::new("/nonexistent/supergateway.cmd")),
+            None
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

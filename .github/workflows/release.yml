@@ -77,6 +77,11 @@ jobs:
       - name: Test
         run: cargo test --locked
       - name: Build release binaries
+        # Static CRT: the portable zip/MSI must run on a clean Windows
+        # machine with no VC++ redistributable (verified in the Win11
+        # VM computer-use E2E — dynamic CRT failed with VCRUNTIME140).
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked --bins
       - name: Install cargo-wix
         run: cargo install cargo-wix --locked --version $env:CARGO_WIX_VERSION
