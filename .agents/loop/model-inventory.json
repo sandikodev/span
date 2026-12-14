@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-14T10:38:44.540438+00:00",
+  "generated_at": "2026-12-14T16:37:02.840736+00:00",
   "host": "this host (regenerate per host)",
   "opencode": {
-    "catalog_count": 1604,
+    "catalog_count": 1609,
     "free_tier_candidates": [
       "opencode/big-pickle",
       "opencode/deepseek-v4.1-flash-free",
@@ -49,10 +49,10 @@
       "orchestrator_planner": "Claude Opus 5.5 (High)"
     },
     "usage": [
-      "Gemini Models\tWeekly Limit Remaining\t68%\t2026-12-20T10:54:03Z",
-      "Gemini Models\tFive Hour Limit Remaining\t1%\t2026-12-14T10:55:09Z",
+      "Gemini Models\tWeekly Limit Remaining\t54%\t2026-12-20T10:54:03Z",
+      "Gemini Models\tFive Hour Limit Remaining\t70%\t2026-12-14T20:55:09Z",
       "Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-21T07:19:36Z",
-      "Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-12-14T12:19:36Z"
+      "Claude and GPT models\tFive Hour Limit Remaining\t100%"
     ],
     "note": "check 5h quota windows before routing scout work here"
   }

@@ -5,7 +5,10 @@ use crate::config::{
     AppConfig, OAuthMode, TargetPreference, default_app_dir, default_config_toml_path,
     default_servers_json_path,
 };
-use crate::oauth::store::{MAX_REFRESH_AGE_SECS, now_secs, refresh_lifetime_summary_from_dir};
+use crate::oauth::store::{
+    MAX_CLIENTS, MAX_REFRESH_AGE_SECS, MIN_PASSCODE_CHARS, client_count_from_dir, now_secs,
+    passcode_info_from_dir, refresh_lifetime_summary_from_dir,
+};
 use crate::output::{self, Mode};
 use crate::platform::detect::{
     check_loopback_port_free, check_tcp_reachable, detect_environment,
@@ -635,6 +638,65 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
         });
     }
 
+    // Passcode length (Ep7): driven by file presence, not OAuthMode.
+    // `OAuthStore::load_or_init` runs unconditionally in
+    // `StackController::new` (src/supervisor/stack.rs:125) for every
+    // mode, so a <8-char passcode file bricks startup in BuiltIn,
+    // External, and Disabled alike — present-file-driven so doctor
+    // predicts that failure in every mode. Raw read, length only:
+    // never the passcode content. Omitted when the file is
+    // missing/unreadable (generated at start).
+    if let Some(chars) = passcode_info_from_dir(&default_app_dir()) {
+        let passcode_path = default_app_dir().join(".oauth-passcode");
+        let (status, detail, remediation) = if chars < MIN_PASSCODE_CHARS {
+            (
+                CheckStatus::Error,
+                format!(
+                    "passcode file at {} is too short ({chars} chars, minimum {MIN_PASSCODE_CHARS})",
+                    passcode_path.display()
+                ),
+                Some(
+                    "Lengthen the passcode in place keeping the file 0600, or delete the file and restart to regenerate one; clients/tokens are unaffected by lengthening in place."
+                        .to_string(),
+                ),
+            )
+        } else {
+            (
+                CheckStatus::Ok,
+                format!(
+                    "passcode file at {} has {chars} chars (minimum {MIN_PASSCODE_CHARS})",
+                    passcode_path.display()
+                ),
+                None,
+            )
+        };
+        items.push(DoctorItem {
+            name: "OAuth passcode".to_string(),
+            status: status_label(&status),
+            detail,
+            remediation,
+        });
+    }
+
+    // Client count near the DCR cap (Ep7): the 64-client limit is
+    // enforced by built-in registration (which now rejects instead of
+    // evicting), so warn as it approaches. Aggregate count only.
+    // Omitted below the threshold or when state is missing/unparseable.
+    if matches!(cfg.oauth_mode, OAuthMode::BuiltIn)
+        && let Some(count) = client_count_from_dir(&default_app_dir())
+        && count >= 56
+    {
+        items.push(DoctorItem {
+            name: "OAuth clients".to_string(),
+            status: status_label(&CheckStatus::Warning),
+            detail: format!("{count}/{MAX_CLIENTS} clients registered (limit {MAX_CLIENTS})"),
+            remediation: Some(
+                "New client registration will be rejected at the limit; remove stale clients from oauth-state.json on this device if needed."
+                    .to_string(),
+            ),
+        });
+    }
+
     // Named-tunnel token file (Ep8): surface a missing token file as
     // a Warning instead of letting the tunnel fail silently later.
     // Aggregates only — the token path is shown, never its content.
@@ -681,11 +743,10 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
         cfg.oauth_port,
     );
 
-    let errors = report
-        .items
-        .iter()
-        .filter(|item| item.status == CheckStatus::Error)
-        .count();
+    // Count errors after appending doctor items (and the own-port
+    // annotation above) so a doctor-added Error item flips `ok`.
+    // Equivalent for preflight items: `items` starts as their map.
+    let errors = items.iter().filter(|item| item.status == "error").count();
     let warnings = items.iter().filter(|item| item.status == "warning").count();
 
     let doctor = DoctorReport {

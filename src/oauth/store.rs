@@ -13,7 +13,12 @@ const ACCESS_TTL_SECS: u64 = 24 * 60 * 60;
 const REFRESH_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 pub const MAX_REFRESH_AGE_SECS: u64 = 6 * REFRESH_TTL_SECS;
 const CODE_TTL_SECS: u64 = 5 * 60;
-const MAX_CLIENTS: usize = 64;
+pub(crate) const MAX_CLIENTS: usize = 64;
+const MAX_CLIENT_REDIRECT_URIS: usize = 16;
+const MAX_CLIENT_NAME_CHARS: usize = 128;
+pub(crate) const MIN_PASSCODE_CHARS: usize = 8;
+const PASSCODE_LOCK_SECS: u64 = 60;
+const MAX_PASSCODE_FILE_BYTES: u64 = 4096;
 
 #[derive(Debug, Clone)]
 pub struct CsrfBinding {
@@ -37,6 +42,11 @@ pub struct OAuthClient {
     pub grant_types: Vec<String>,
     pub response_types: Vec<String>,
     pub token_endpoint_auth_method: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PasscodeAttempt {
+    pub locked_until: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +82,7 @@ pub struct OAuthStore {
     csrf: HashMap<String, CsrfBinding>,
     access_tokens: HashMap<String, TokenRecord>,
     refresh_tokens: HashMap<String, TokenRecord>,
+    passcode_attempts: HashMap<String, PasscodeAttempt>,
 }
 
 impl OAuthStore {
@@ -127,11 +138,13 @@ impl OAuthStore {
     /// errors instead of silently rotating the passcode (which would
     /// leave previously issued tokens unexpectedly valid/invalid).
     /// Intentional divergence from the key loader: passcode content
-    /// rules stay trim-only (hand-written passphrases with interior
-    /// spaces/non-ASCII remain accepted for backcompat); only the
-    /// file-handling guarantees (symlink/bounds/mode) are shared.
+    /// rules stay trim-only apart from the length floor (hand-written
+    /// passphrases with interior spaces/non-ASCII remain accepted);
+    /// a non-blank passcode must be at least `MIN_PASSCODE_CHARS`
+    /// trimmed characters (`>= 8`). Only the file-handling guarantees
+    /// (symlink/bounds/mode) are shared with the key loader. This
+    /// floor applies in this built-in loader only.
     fn load_or_generate_passcode(path: &Path) -> Result<String, String> {
-        const MAX_PASSCODE_FILE_BYTES: u64 = 4096;
         let generate = |path: &Path| -> Result<String, String> {
             let fresh = generate_passcode();
             write_secret_file(path, &format!("{fresh}\n"))
@@ -185,6 +198,16 @@ impl OAuthStore {
         let trimmed = existing.trim();
         if trimmed.is_empty() {
             return generate(path);
+        }
+        // Length floor before any chmod: a too-short file must be
+        // left byte- and mode-untouched so the owner can inspect and
+        // fix it in place.
+        let trimmed_chars = trimmed.chars().count();
+        if trimmed_chars < MIN_PASSCODE_CHARS {
+            return Err(format!(
+                "passcode file {} is too short ({trimmed_chars} chars, minimum {MIN_PASSCODE_CHARS} chars); write a longer passcode keeping the file 0600 or delete the file and restart to generate a new one",
+                path.display()
+            ));
         }
         #[cfg(unix)]
         {
@@ -260,6 +283,7 @@ impl OAuthStore {
             csrf: HashMap::new(),
             access_tokens: persisted.access_tokens,
             refresh_tokens: persisted.refresh_tokens,
+            passcode_attempts: HashMap::new(),
         })
     }
 
@@ -280,6 +304,7 @@ impl OAuthStore {
         self.csrf.clear();
         self.access_tokens.clear();
         self.refresh_tokens.clear();
+        self.passcode_attempts.clear();
         self.save()?;
         Ok(fresh)
     }
@@ -295,17 +320,23 @@ impl OAuthStore {
         if redirect_uris.is_empty() {
             return Err("redirect_uris required".into());
         }
+        if redirect_uris.len() > MAX_CLIENT_REDIRECT_URIS {
+            return Err(format!(
+                "too many redirect_uris (max {MAX_CLIENT_REDIRECT_URIS}); registration rejected"
+            ));
+        }
+        if client_name.chars().count() > MAX_CLIENT_NAME_CHARS {
+            return Err(format!(
+                "client_name too long (max {MAX_CLIENT_NAME_CHARS} chars); registration rejected"
+            ));
+        }
         for uri in &redirect_uris {
             validate_redirect_uri(uri)?;
         }
-        if self.clients.len() >= MAX_CLIENTS
-            && let Some(oldest_id) = self
-                .clients
-                .iter()
-                .min_by_key(|(_, c)| c.client_id_issued_at)
-                .map(|(id, _)| id.clone())
-        {
-            self.clients.remove(&oldest_id);
+        if self.clients.len() >= MAX_CLIENTS {
+            return Err(format!(
+                "client limit reached (max {MAX_CLIENTS} clients); existing clients are unchanged — remove a stale client from oauth-state.json on this device to register another"
+            ));
         }
         let client_id = format!("sg_{}", random_token(16));
         let client_secret = if auth_method == "none" {
@@ -376,6 +407,29 @@ impl OAuthStore {
 
     pub fn verify_passcode(&self, candidate: &str) -> bool {
         safe_eq(candidate.trim(), &self.passcode)
+    }
+
+    /// Whether a passcode attempt is allowed for `key` (the client_id
+    /// at the proxy call site; no peer-IP or forwarded-header input).
+    /// Attempts are in-memory only and are not persisted. No prune/cap
+    /// is applied: keys are recorded only post-CSRF for registered
+    /// clients, so cardinality is bounded by the client cap (<= 64)
+    /// by construction.
+    pub fn passcode_attempt_allowed(&self, key: &str) -> bool {
+        match self.passcode_attempts.get(key) {
+            None => true,
+            Some(attempt) => attempt.locked_until <= now_secs(),
+        }
+    }
+
+    pub fn record_passcode_failure(&mut self, key: &str) {
+        let locked_until = now_secs().saturating_add(PASSCODE_LOCK_SECS);
+        self.passcode_attempts
+            .insert(key.to_string(), PasscodeAttempt { locked_until });
+    }
+
+    pub fn clear_passcode_failures(&mut self, key: &str) {
+        self.passcode_attempts.remove(key);
     }
 
     pub fn issue_code(
@@ -595,6 +649,45 @@ pub fn refresh_lifetime_summary_from_dir(dir: &Path) -> Option<RefreshLifetimeSu
         &persisted.refresh_tokens,
         now_secs(),
     ))
+}
+
+/// Trimmed character count of `<dir>/.oauth-passcode`, read raw and
+/// bounded (`MAX_PASSCODE_FILE_BYTES` + 1 via the opened handle).
+/// Length only — the passcode content is never returned. `None` when
+/// the file is missing, is a symlink/non-regular file, is oversized,
+/// unreadable, or not valid UTF-8 (the loader reports those loudly;
+/// doctor simply omits its passcode-length item).
+pub(crate) fn passcode_info_from_dir(dir: &Path) -> Option<usize> {
+    use std::io::Read as _;
+    let path = dir.join(".oauth-passcode");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let mut file = fs::File::open(&path).ok()?;
+    let handle_meta = file.metadata().ok()?;
+    if !handle_meta.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.by_ref()
+        .take(MAX_PASSCODE_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_PASSCODE_FILE_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(buf).ok()?;
+    Some(text.trim().chars().count())
+}
+
+/// Registered-client count from a raw read of `<dir>/oauth-state.json`
+/// (aggregate only — no client ids or secrets). `None` when the file
+/// is missing or unparseable (the load path handles that loudly).
+pub(crate) fn client_count_from_dir(dir: &Path) -> Option<usize> {
+    let text = fs::read_to_string(dir.join("oauth-state.json")).ok()?;
+    let persisted: PersistedState = serde_json::from_str(&text).ok()?;
+    Some(persisted.clients.len())
 }
 
 pub fn validate_redirect_uri(uri: &str) -> Result<(), String> {

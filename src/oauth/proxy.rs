@@ -316,7 +316,28 @@ async fn handle_request(
                 "<h1>Invalid or expired authorization request</h1>",
             ));
         }
+        if !guard.passcode_attempt_allowed(&client_id) {
+            let next_csrf = guard.issue_csrf(
+                &client_id,
+                &redirect_uri,
+                &code_challenge,
+                &code_challenge_method,
+            );
+            let html = render_authorize_html(
+                &client.client_name,
+                &client_id,
+                &redirect_uri,
+                &scope,
+                &state_param,
+                &code_challenge,
+                &code_challenge_method,
+                &next_csrf,
+                Some("Too many incorrect attempts. Wait about a minute, then try again."),
+            );
+            return Ok(html_response(StatusCode::TOO_MANY_REQUESTS, &html));
+        }
         if !guard.verify_passcode(&entered) {
+            guard.record_passcode_failure(&client_id);
             let next_csrf = guard.issue_csrf(
                 &client_id,
                 &redirect_uri,
@@ -337,6 +358,7 @@ async fn handle_request(
             return Ok(html_response(StatusCode::FORBIDDEN, &html));
         }
 
+        guard.clear_passcode_failures(&client_id);
         let code = guard.issue_code(client_id, redirect_uri.clone(), scope, code_challenge);
         let loc = append_query(&redirect_uri, &[("code", &code), ("state", &state_param)]);
         return Ok(redirect_response(&loc));

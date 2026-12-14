@@ -85,9 +85,17 @@ impl ManagedProcess {
         let mut wsl_pid_file = None;
         let mut cmd = match &spec.target {
             TargetEnv::WindowsNative => {
-                let mut c = crate::platform::detect::command_for_program(
-                    &crate::platform::detect::resolve_program_on_path(&spec.program),
-                );
+                let resolved = crate::platform::detect::resolve_program_on_path(&spec.program);
+                // Fail loud instead of delegating to Windows' cwd-
+                // inclusive CreateProcess search when the program is
+                // not actually on PATH (or in a managed dir).
+                if !resolved.is_absolute() {
+                    return Err(format!(
+                        "program not found in PATH: {} (install it or run `span setup --install-missing`)",
+                        spec.program
+                    ));
+                }
+                let mut c = crate::platform::detect::command_for_program(&resolved);
                 c.args(&spec.args);
                 for (k, v) in &spec.env {
                     c.env(k, v);

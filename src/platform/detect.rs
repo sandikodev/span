@@ -384,7 +384,10 @@ pub fn command_for_program(program: &Path) -> Command {
         if let Some(entry) = node_entry_for_shim(program) {
             let node = {
                 let p = resolve_program_on_path("node");
-                let usable = p.is_file()
+                // A parentless bare fallback is not a usable hit:
+                // probing it could execute a cwd-planted ./node.
+                let usable = p.is_absolute()
+                    && p.is_file()
                     && crate::platform::runtime::node_major_of(&p).is_some_and(|major| major >= 20);
                 if usable {
                     p
@@ -583,8 +586,15 @@ mod tests {
     fn test_resolve_in_dirs_ignores_cwd_bare_file() {
         // A bare-name file sitting in the process cwd must never win
         // over an explicit PATH dir hit (planted-binary regression).
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
         let cwd_file = Path::new("span-probe-binary-xyz");
         fs::write(cwd_file, "planted").unwrap();
+        let _cwd_guard = Cleanup(cwd_file.to_path_buf());
         let dir =
             std::env::temp_dir().join(format!("span-resolve-cwd-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -592,7 +602,6 @@ mod tests {
         let real = dir.join("span-probe-binary-xyz");
         fs::write(&real, "real").unwrap();
         let found = resolve_in_dirs("span-probe-binary-xyz", std::slice::from_ref(&dir));
-        let _ = fs::remove_file(cwd_file);
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(found, real, "dirs hit must beat cwd bare file");
     }

@@ -22,8 +22,11 @@ fn main() {
     // commit hash is rebuilt after every commit.
     if std::path::Path::new(".git").exists() {
         println!("cargo:rerun-if-changed=.git/HEAD");
-        // Resolve the current ref through git so worktrees and
-        // reftable layouts watch the file that actually moves.
+        // Resolve the current ref through git (normal loose/packed
+        // layouts watch the file that moves per commit; linked-worktree
+        // loose refs and reftable are best-effort only — packed-refs
+        // below covers packed refs, and a stale hash is cosmetic
+        // provenance only).
         let head = std::fs::read_to_string(".git/HEAD").unwrap_or_default();
         let refname = head.trim().strip_prefix("ref: ").unwrap_or("HEAD");
         let refpath = capture(Command::new("git").args(["rev-parse", "--git-path", refname]));
@@ -37,7 +40,13 @@ fn main() {
             "--git-common-dir",
         ]));
         match &common {
-            Some(dir) => println!("cargo:rerun-if-changed={dir}/packed-refs"),
+            Some(dir) => {
+                println!("cargo:rerun-if-changed={dir}/packed-refs");
+                let reftable = std::path::Path::new(dir).join("reftable");
+                if reftable.is_dir() {
+                    println!("cargo:rerun-if-changed={}", reftable.display());
+                }
+            }
             None => println!("cargo:rerun-if-changed=.git/packed-refs"),
         }
     }
