@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const ACCESS_TTL_SECS: u64 = 24 * 60 * 60;
 const REFRESH_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+pub const MAX_REFRESH_AGE_SECS: u64 = 6 * REFRESH_TTL_SECS;
 const CODE_TTL_SECS: u64 = 5 * 60;
 const MAX_CLIENTS: usize = 64;
 
@@ -52,6 +53,8 @@ pub struct TokenRecord {
     pub client_id: String,
     pub scope: String,
     pub expires_at: u64,
+    #[serde(default)]
+    pub issued_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -96,6 +99,15 @@ impl OAuthStore {
         let now = now_secs();
         persisted.access_tokens.retain(|_, v| v.expires_at > now);
         persisted.refresh_tokens.retain(|_, v| v.expires_at > now);
+        // Materialize legacy refresh records (pre-Ep3b files have no
+        // `issued_at`) with their effective issued time so the absolute
+        // lifetime cap has a stable anchor. Refresh records only.
+        for record in persisted.refresh_tokens.values_mut() {
+            if record.issued_at == 0 {
+                let effective = effective_issued_at(record);
+                record.issued_at = effective;
+            }
+        }
 
         Ok(Self {
             state_dir: state_dir.to_path_buf(),
@@ -278,6 +290,7 @@ impl OAuthStore {
                 client_id: client_id.to_string(),
                 scope: record.scope.clone(),
                 expires_at: now + ACCESS_TTL_SECS,
+                issued_at: now,
             },
         );
         self.refresh_tokens.insert(
@@ -286,6 +299,7 @@ impl OAuthStore {
                 client_id: client_id.to_string(),
                 scope: record.scope.clone(),
                 expires_at: now + REFRESH_TTL_SECS,
+                issued_at: now,
             },
         );
         let _ = self.save();
@@ -304,11 +318,25 @@ impl OAuthStore {
             .get(refresh_token)
             .cloned()
             .ok_or(("invalid_grant", "unknown refresh token"))?;
-        if record.expires_at <= now_secs() || record.client_id != client_id {
+        // Single `now` sample drives the expiry check, the absolute-lifetime
+        // cap check, the sliding extension, and the new access token.
+        let now = now_secs();
+        if record.expires_at <= now || record.client_id != client_id {
             return Err(("invalid_grant", "refresh token expired or client mismatch"));
         }
+        let effective = effective_issued_at(&record);
+        let deadline = effective.saturating_add(MAX_REFRESH_AGE_SECS);
+        if now > deadline {
+            self.refresh_tokens.remove(refresh_token);
+            let _ = self.save();
+            return Err((
+                "invalid_grant",
+                "refresh token exceeded maximum lifetime; re-authorize",
+            ));
+        }
         if let Some(stored) = self.refresh_tokens.get_mut(refresh_token) {
-            stored.expires_at = now_secs() + REFRESH_TTL_SECS;
+            stored.expires_at = (now + REFRESH_TTL_SECS).min(deadline);
+            stored.issued_at = effective;
         }
         let access = random_token(32);
         self.access_tokens.insert(
@@ -316,7 +344,8 @@ impl OAuthStore {
             TokenRecord {
                 client_id: client_id.to_string(),
                 scope: record.scope.clone(),
-                expires_at: now_secs() + ACCESS_TTL_SECS,
+                expires_at: now + ACCESS_TTL_SECS,
+                issued_at: now,
             },
         );
         let _ = self.save();
@@ -369,6 +398,59 @@ impl OAuthStore {
         write_secret_file(&self.state_dir.join("oauth-state.json"), &encoded)
             .map_err(|e| format!("write oauth-state: {e}"))
     }
+}
+
+/// Effective issue time of a token record. Legacy records persisted before
+/// `issued_at` existed carry `issued_at == 0`; their issue time is derived
+/// as `expires_at - REFRESH_TTL_SECS` (saturating), so they keep their
+/// remaining sliding window instead of dying at upgrade.
+fn effective_issued_at(record: &TokenRecord) -> u64 {
+    if record.issued_at == 0 {
+        record.expires_at.saturating_sub(REFRESH_TTL_SECS)
+    } else {
+        record.issued_at
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshLifetimeSummary {
+    pub total: usize,
+    pub legacy_count: usize,
+    pub nearest_deadline: Option<u64>,
+}
+
+/// Aggregate refresh-token lifetimes only — counts and the nearest absolute
+/// deadline (`effective_issued_at + MAX_REFRESH_AGE_SECS`). Never tokens
+/// or client ids. `now` is accepted for call-site symmetry; the nearest
+/// deadline is a min over all records regardless of `now`.
+pub fn summarize_refresh_lifetimes(
+    records: &HashMap<String, TokenRecord>,
+    _now: u64,
+) -> RefreshLifetimeSummary {
+    RefreshLifetimeSummary {
+        total: records.len(),
+        legacy_count: records.values().filter(|r| r.issued_at == 0).count(),
+        nearest_deadline: records
+            .values()
+            .map(|r| effective_issued_at(r).saturating_add(MAX_REFRESH_AGE_SECS))
+            .min(),
+    }
+}
+
+/// Read-only lifetime summary from `<dir>/oauth-state.json`: no pruning, no
+/// mutation, no writes. Records read raw from disk still count as legacy
+/// when `issued_at == 0` (unlike in-memory records materialized on load).
+/// `None` when the file is missing/unparseable or holds no refresh tokens.
+pub fn refresh_lifetime_summary_from_dir(dir: &Path) -> Option<RefreshLifetimeSummary> {
+    let text = fs::read_to_string(dir.join("oauth-state.json")).ok()?;
+    let persisted: PersistedState = serde_json::from_str(&text).ok()?;
+    if persisted.refresh_tokens.is_empty() {
+        return None;
+    }
+    Some(summarize_refresh_lifetimes(
+        &persisted.refresh_tokens,
+        now_secs(),
+    ))
 }
 
 pub fn validate_redirect_uri(uri: &str) -> Result<(), String> {

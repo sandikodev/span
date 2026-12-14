@@ -5,6 +5,7 @@ use crate::config::{
     AppConfig, OAuthMode, TargetPreference, default_app_dir, default_config_toml_path,
     default_servers_json_path,
 };
+use crate::oauth::store::{MAX_REFRESH_AGE_SECS, now_secs, refresh_lifetime_summary_from_dir};
 use crate::output::{self, Mode};
 use crate::platform::detect::{
     check_loopback_port_free, check_tcp_reachable, detect_environment,
@@ -554,7 +555,7 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
     let runner = OsCommandRunner;
     let report = run_preflight(&cfg, &target, &runner);
 
-    let items = report
+    let mut items = report
         .items
         .iter()
         .map(|item| DoctorItem {
@@ -564,16 +565,50 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
             remediation: item.remediation.clone(),
         })
         .collect::<Vec<_>>();
+
+    // Refresh-token absolute lifetimes (aggregate counts only, raw read of
+    // the canonical OAuth dir — the same dir StackController uses). Omitted
+    // when OAuth is disabled or no refresh tokens exist. A Warning here
+    // counts toward `warnings` but, like every warning, never flips `ok`.
+    if !matches!(cfg.oauth_mode, OAuthMode::Disabled)
+        && let Some(summary) = refresh_lifetime_summary_from_dir(&default_app_dir())
+    {
+        let now = now_secs();
+        let near_deadline = summary
+            .nearest_deadline
+            .is_some_and(|deadline| deadline < now + 30 * 24 * 60 * 60);
+        let status = if summary.legacy_count > 0 || near_deadline {
+            CheckStatus::Warning
+        } else {
+            CheckStatus::Ok
+        };
+        let days_remaining = match summary.nearest_deadline {
+            Some(deadline) => (deadline.saturating_sub(now) / 86_400).to_string(),
+            None => "unknown".to_string(),
+        };
+        items.push(DoctorItem {
+            name: "Refresh-token lifetimes".to_string(),
+            status: status_label(&status),
+            detail: format!(
+                "{} refresh token(s), {} legacy (no issued_at); nearest maximum-lifetime deadline in {}d (cap {}d)",
+                summary.total,
+                summary.legacy_count,
+                days_remaining,
+                MAX_REFRESH_AGE_SECS / 86_400
+            ),
+            remediation: Some(
+                "Re-authorize before the deadline; regenerate the passcode if a leak is suspected."
+                    .to_string(),
+            ),
+        });
+    }
+
     let errors = report
         .items
         .iter()
         .filter(|item| item.status == CheckStatus::Error)
         .count();
-    let warnings = report
-        .items
-        .iter()
-        .filter(|item| item.status == CheckStatus::Warning)
-        .count();
+    let warnings = items.iter().filter(|item| item.status == "warning").count();
 
     let doctor = DoctorReport {
         target: target.label(),

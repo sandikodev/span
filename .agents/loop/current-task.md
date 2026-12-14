@@ -92,11 +92,14 @@
   legacy>0 or nearest<30d; omitted if no tokens/Disabled; aggregates
   only, raw read no mutation); frozen tests fmt-clean incl.
   JSON-seeded legacy/cap cases + doctor-helper pure test.
-- [ ] Test Engineer freeze dispatched `ses_d8baf1732ffeSqG0wopLv3hW6z`
-  (store.rs tests only, fmt-clean; JSON-seeded cap/grace cases) ->
-  orchestrator freeze commit -> span-repair (store.rs + inspect.rs
-  doctor wiring only).
-- [x] Frozen tests ready for freeze commit (see message below).
+- [x] Test Engineer freeze complete (8 tests, fmt-clean) -> committed
+  `14b677e` (cap-reject/clamp assertion-RED on base; legacy/future
+  characterization green; helper tests compile-RED as spec'd).
+- [x] span-repair implemented (store.rs cap+migration+summary API,
+  inspect.rs doctor item); zero test lines touched; orchestrator gate
+  re-verified PASS 72; live doctor smoke on real state shows Warning
+  aggregate (3 legacy tokens, nearest deadline 179d, no secrets).
+- [ ] Ep3b security audit dispatched `ses_d8ba91e79ffeWVldglS2qfsbJA`.
 
 
 ## Episode 3 — IN FLIGHT (multi-agent dispatch, 2026-12-14)
