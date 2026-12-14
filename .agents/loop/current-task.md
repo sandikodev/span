@@ -68,10 +68,34 @@
   anti-overengineering taxes + metrics hierarchy (committed 73f6d55).
 - [x] span-critic + span-guardian agents; loop-metrics.sh Measurer
   (scoreboard: 5 episodes, rewards {0:1,+2:4}, tests 51->64, ahead 10).
-- [ ] Pilot debate Ep3b: span-critic `ses_d8bb1b52dffeB56brr4AQ2vdH8` +
-  span-guardian `ses_d8bb1b527ffe77kkj6W6Y6TmHK` dispatched in parallel.
-  Binding Compromise by orchestrator on their return, then fmt-clean
-  freeze commit -> span-repair.
+- [x] Critic verdict: REJECT proposal as written. Fatal flaw: existing
+  tokens have issued_at=0 (serde default) -> 90d cap would instantly
+  kill every persisted Gemini/ChatGPT link at upgrade. Minimal variant:
+  MAX=6*REFRESH_TTL (180d), issued_at==0 grace-stamped once on first
+  successful refresh (immutable after), sliding clamped to issued+MAX,
+  cap-reject REMOVES record, single now sample, JSON-seeded frozen
+  tests (compile+assert-red on base, cases 1-6).
+- [x] Guardian verdict: VETO as written (migration honesty +
+  silent rejection violates honest diagnostics); PASS finite-cap
+  concept subject to 7 constraints (365d preferred/180d floor,
+  effective-issued migration formula, doctor signaling in-episode).
+- [x] **Binding Compromise (orchestrator):** MAX=6*REFRESH_TTL (180d
+  derived; 90d rejected arbitrary+quarterly friction, 365d deferred
+  pending evidence); effective_issued = issued_at==0 ?
+  expires_at.saturating_sub(REFRESH_TTL) : issued_at, materialized on
+  load (Guardian formula over stamp-now: idempotent pre-save);
+  issued_at set for access+refresh at exchange, immutable across
+  sliding; single now; cap check before extension/access; sliding
+  clamped min(now+TTL, effective+MAX); cap-reject removes record,
+  distinct description, code invalid_grant; NO rotation; doctor
+  aggregate summary in store.rs + CLI doctor item (Warning if
+  legacy>0 or nearest<30d; omitted if no tokens/Disabled; aggregates
+  only, raw read no mutation); frozen tests fmt-clean incl.
+  JSON-seeded legacy/cap cases + doctor-helper pure test.
+- [ ] Test Engineer freeze dispatched `ses_d8baf1732ffeSqG0wopLv3hW6z`
+  (store.rs tests only, fmt-clean; JSON-seeded cap/grace cases) ->
+  orchestrator freeze commit -> span-repair (store.rs + inspect.rs
+  doctor wiring only).
 
 ## Episode 3 — IN FLIGHT (multi-agent dispatch, 2026-12-14)
 Orchestrator = main session. Dispatched in parallel (non-overlapping scopes):
