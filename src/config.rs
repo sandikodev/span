@@ -196,13 +196,7 @@ impl AppConfig {
         }
         // The starter exposes the per-user demo dir; create it
         // owner-only so the filesystem server has a valid target.
-        let demo = demo_dir();
-        fs::create_dir_all(&demo).map_err(|e| format!("mkdir {}: {e}", demo.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&demo, fs::Permissions::from_mode(0o700));
-        }
+        ensure_demo_dir(&demo_dir())?;
         let os_hint = if cfg!(windows) { "windows" } else { "linux" };
         let content = starter_servers_json(os_hint);
         let mut opts = fs::OpenOptions::new();
@@ -214,8 +208,13 @@ impl AppConfig {
                     Ok(()) => Ok(true),
                     Err(e) => {
                         drop(file);
-                        let _ = fs::remove_file(path);
-                        Err(format!("write {}: {e}", path.display()))
+                        let cleanup_note = match fs::remove_file(path) {
+                            Ok(()) => String::new(),
+                            Err(rm_err) => format!(
+                                "; partial file could not be removed ({rm_err}) — delete it manually before retrying"
+                            ),
+                        };
+                        Err(format!("write {}: {e}{cleanup_note}", path.display()))
                     }
                 }
             }
@@ -231,6 +230,42 @@ impl AppConfig {
         let encoded = toml::to_string_pretty(self).map_err(|e| format!("serialize config: {e}"))?;
         fs::write(path, encoded).map_err(|e| format!("write {}: {e}", path.display()))
     }
+}
+
+/// Create the per-user demo directory owner-only (0700 on Unix),
+/// refusing to follow a planted symlink at the path.
+pub fn ensure_demo_dir(demo: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(demo) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!(
+                "demo dir {} is a symlink; refusing to follow it",
+                demo.display()
+            ));
+        }
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => {
+            return Err(format!(
+                "demo path {} exists but is not a directory",
+                demo.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("stat demo dir {}: {e}", demo.display())),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(demo)
+            .map_err(|e| format!("mkdir demo dir {}: {e}", demo.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(demo).map_err(|e| format!("mkdir demo dir {}: {e}", demo.display()))?;
+    }
+    Ok(())
 }
 
 pub fn write_secret_file(path: &Path, content: &str) -> std::io::Result<()> {
@@ -641,6 +676,47 @@ mod tests {
         assert!(parse_servers_json("{}").is_err());
         assert!(parse_servers_json("{\"mcpServers\":{}}").is_err());
         assert!(parse_servers_json("not json").is_err());
+    }
+
+    #[test]
+    fn test_ensure_demo_dir_rejects_symlink_and_creates_0700() {
+        let dir = std::env::temp_dir().join(format!("span-demo-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Symlinked demo path: refused, target untouched.
+        #[cfg(unix)]
+        {
+            let target = dir.join("real-demo");
+            fs::create_dir_all(&target).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+            let target_mode_before = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            let link = dir.join("demo-link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(ensure_demo_dir(&link).is_err());
+            assert_eq!(
+                fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                target_mode_before,
+                "target mode must be untouched by rejected symlink create"
+            );
+        }
+
+        // Normal path: created 0700 on unix.
+        let demo = dir.join("demo");
+        ensure_demo_dir(&demo).unwrap();
+        assert!(demo.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&demo).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        // Idempotent second call.
+        ensure_demo_dir(&demo).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

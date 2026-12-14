@@ -405,8 +405,9 @@ impl SpanApp {
         {
             let q_path = shell_quote(&raw_str);
             let q_body = shell_quote(&content);
-            let script =
-                format!("mkdir -p \"$(dirname {q_path})\" && printf '%s' {q_body} > {q_path}");
+            let script = format!(
+                "mkdir -p \"$(dirname {q_path})\" && set -C && printf '%s' {q_body} > {q_path}"
+            );
             let mut cmd = std::process::Command::new("wsl.exe");
             cmd.args(["-d", distro, "--", "bash", "-lc", &script]);
             #[cfg(windows)]
@@ -424,11 +425,17 @@ impl SpanApp {
                     }
                 })
         } else {
-            if let Some(parent) = target_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+            // Native: route through the create-new writer so a racing
+            // creator or planted symlink is never clobbered/followed
+            // (the `content` variable above serves the WSL branch).
+            match crate::config::AppConfig::write_starter_servers_if_missing(&target_path) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(format!(
+                    "{} already exists — left untouched",
+                    target_path.display()
+                )),
+                Err(e) => Err(e),
             }
-            std::fs::write(&target_path, content)
-                .map_err(|e| format!("Failed to write {}: {e}", target_path.display()))
         };
 
         match write_res {

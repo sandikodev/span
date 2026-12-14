@@ -384,7 +384,9 @@ pub fn command_for_program(program: &Path) -> Command {
         if let Some(entry) = node_entry_for_shim(program) {
             let node = {
                 let p = resolve_program_on_path("node");
-                if p.is_file() {
+                let usable = p.is_file()
+                    && crate::platform::runtime::node_major_of(&p).is_some_and(|major| major >= 20);
+                if usable {
                     p
                 } else if let Some(c) = crate::platform::runtime::managed_candidate("node") {
                     c

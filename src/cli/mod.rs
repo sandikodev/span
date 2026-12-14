@@ -120,7 +120,7 @@ pub enum Command {
         action: TunnelAction,
     },
     /// Detect required components (Node/Bun, supergateway, cloudflared)
-    /// and optionally download missing ones (managed, checksum-verified)
+    /// and optionally download missing ones (managed, integrity-checked)
     Setup {
         /// Download and install any missing components
         #[arg(long)]

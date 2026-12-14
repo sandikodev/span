@@ -218,7 +218,7 @@ No Node, Bun, supergateway or cloudflared handy? `span setup` detects
 what is already installed (system, user-local, or Span-managed), and
 
 ```bash
-span setup --install-missing   # pinned, checksum-verified downloads
+span setup --install-missing   # pinned, integrity-checked downloads (supergateway deps recorded, not pinned)
 span doctor                    # verify everything is green
 span start
 ```

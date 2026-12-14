@@ -226,6 +226,16 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   VCRUNTIME dep), .cmd shim resolution, starter route path.
 - [ ] Ep7c re-audit dispatched `ses_d8ab3f05affezQVrU9vXp1YQF7`.
 
+## Episode 7d — Audit low residuals (DONE, reward +2 ceiling)
+- [x] cwd short-circuit removed; tree walk symlink-skip + size cap;
+  manifest atomic; windows npm via node npm-cli.js; version-aware
+  node pick in shim spawn; uninstall canonical classification +
+  snapshot + re-inspect + tense; config-init loud parse; GUI starter
+  create_new (native) / noclobber (WSL); per-user demo dir 0700;
+  checksum wording scoped. Gate 117 passed, xwin clippy clean.
+- [x] Ep7b re-audit: confirm+2 (withheld reward released at cap).
+- [ ] Ep7d audit dispatch; Ep7 next (DCR eviction, passcode throttle).
+
 ## Later (abyss queue, from audit)
 - typed errors per module; lock() helper (49 sites)
 - Mode enum LocalOnly/TunnelOAuth; TunnelProvider Quick|Named

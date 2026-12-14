@@ -15,6 +15,7 @@ use crate::platform::preflight::{CheckStatus, CommandRunner, OsCommandRunner, ru
 use crate::platform::{ResolvedTarget, TargetEnv};
 use crate::state::Presence;
 use serde::Serialize;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -736,9 +737,15 @@ pub fn config_init(cli: &Cli) -> Result<u8, CliError> {
     let servers_path = if let Some(servers) = &cli.servers {
         servers.clone()
     } else if path.exists() {
-        AppConfig::load_from(&path)
-            .map(|cfg| cfg.config_path)
-            .unwrap_or_else(|_| AppConfig::default().config_path)
+        match AppConfig::load_from(&path) {
+            Ok(cfg) => cfg.config_path,
+            Err(e) => {
+                return Err(CliError::failure(format!(
+                    "existing config {} could not be parsed to locate servers.json: {e}",
+                    path.display()
+                )));
+            }
+        }
     } else {
         AppConfig::default().config_path
     };
@@ -886,10 +893,23 @@ pub fn uninstall(cli: &Cli, dry_run: bool, purge: bool, yes: bool) -> Result<u8,
                 .unwrap_or_else(|_| p.to_path_buf())
         }
     };
+    // Canonicalize where things exist so `..` segments and symlinked
+    // parents cannot misclassify preserved-vs-deleted; lexical
+    // absolutized comparison is the fallback for missing paths.
+    let roots_canon: Vec<PathBuf> = plan
+        .iter()
+        .map(|r| {
+            let abs = absolutize(r);
+            fs::canonicalize(&abs).unwrap_or(abs)
+        })
+        .collect();
     let (preserved_abs, deleted_abs): (Vec<PathBuf>, Vec<PathBuf>) = candidates
         .iter()
-        .map(|c| absolutize(c))
-        .partition(|abs| !plan.iter().any(|root| abs.starts_with(root)));
+        .map(|c| {
+            let abs = absolutize(c);
+            fs::canonicalize(&abs).unwrap_or(abs)
+        })
+        .partition(|abs| !roots_canon.iter().any(|root| abs.starts_with(root)));
     let preserved_external: Vec<String> = preserved_abs
         .iter()
         .map(|p| p.display().to_string())
@@ -929,7 +949,11 @@ pub fn uninstall(cli: &Cli, dry_run: bool, purge: bool, yes: bool) -> Result<u8,
                 println!("preserved (external, not deleted): {ext}");
             }
             for gone in &report.deleted_in_plan {
-                println!("will be deleted (inside purge area): {gone}");
+                if report.purged {
+                    println!("deleted (was inside purge area): {gone}");
+                } else {
+                    println!("will be deleted (inside purge area): {gone}");
+                }
             }
             if report.purged {
                 println!("removed Span-managed data");

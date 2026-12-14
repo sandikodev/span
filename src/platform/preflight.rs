@@ -216,7 +216,7 @@ pub fn run_preflight(
             name: "JS Runtime".into(),
             status: CheckStatus::Error,
             detail: "Neither node nor bun was found in PATH".into(),
-            remediation: Some("Run `span setup --install-missing` (pinned, checksum-verified), or install Node.js >= 20 / Bun manually.".into()),
+            remediation: Some("Run `span setup --install-missing` (pinned, integrity-checked), or install Node.js >= 20 / Bun manually.".into()),
         });
     }
 

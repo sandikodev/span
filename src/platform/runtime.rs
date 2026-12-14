@@ -3,7 +3,7 @@
 //!
 //! Resolution order respects the user's existing environment first
 //! (system PATH), then Span-managed installs downloaded on demand
-//! (pinned versions, checksum-verified) into the user data dir — no
+//! (pinned versions, integrity-checked) into the user data dir — no
 //! system package manager, no administrator rights. Supergateway's
 //! npm global prefix and cloudflared's single binary both land under
 //! `managed_root()`; `ensure_managed_path()` prepends those dirs to
@@ -276,6 +276,12 @@ fn current_target() -> ResolvedTarget {
     } else {
         ResolvedTarget::UnixNative
     }
+}
+
+/// Major version of a Node binary at `program`, probed live.
+pub fn node_major_of(program: &Path) -> Option<u64> {
+    let version = probe_version(program)?;
+    node_major(&version)
 }
 
 fn probe_version(program: &Path) -> Option<String> {
@@ -577,6 +583,12 @@ fn collect_tree_packages(dir: &Path, out: &mut Vec<(String, String)>, depth: u32
         return;
     };
     for entry in entries.flatten() {
+        // Never follow symlinked dirs: a crafted tree with a loop
+        // back to an ancestor must not walk forever or read outside
+        // the install prefix.
+        if entry.file_type().is_ok_and(|ft| ft.is_symlink()) {
+            continue;
+        }
         let path = entry.path();
         if path.is_dir() {
             if entry.file_name() == ".bin" {
@@ -584,6 +596,9 @@ fn collect_tree_packages(dir: &Path, out: &mut Vec<(String, String)>, depth: u32
             }
             collect_tree_packages(&path, out, depth + 1);
         } else if entry.file_name() == "package.json"
+            && fs::metadata(&path)
+                .map(|m| m.len() <= 65536)
+                .unwrap_or(false)
             && let Ok(text) = fs::read_to_string(&path)
             && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
         {
@@ -621,11 +636,33 @@ fn write_tree_manifest(prefix: &Path) -> Result<usize, String> {
             .collect::<Vec<_>>(),
     });
     let manifest = managed_root().join("supergateway-tree.json");
-    fs::write(
-        &manifest,
-        serde_json::to_string_pretty(&doc).unwrap_or_default(),
-    )
-    .map_err(|e| format!("write tree manifest {}: {e}", manifest.display()))?;
+    let tmp = managed_root().join(format!(
+        ".supergateway-tree.json.tmp-{}",
+        std::process::id()
+    ));
+    let write_res = (|| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("create tree manifest {}: {e}", tmp.display()))?;
+        use std::io::Write as _;
+        file.write_all(
+            serde_json::to_string_pretty(&doc)
+                .unwrap_or_default()
+                .as_bytes(),
+        )
+        .map_err(|e| format!("write tree manifest {}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync tree manifest {}: {e}", tmp.display()))?;
+        drop(file);
+        fs::rename(&tmp, &manifest)
+            .map_err(|e| format!("install tree manifest {}: {e}", manifest.display()))
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res?;
     Ok(packages.len())
 }
 
@@ -649,10 +686,29 @@ fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> 
                 .to_string(),
         );
     };
-    if !npm.exists() && !cfg!(windows) {
+    let npm_cli = if cfg!(windows) {
+        node_bin_for_path
+            .join("node_modules")
+            .join("npm")
+            .join("bin")
+            .join("npm-cli.js")
+    } else {
+        node_bin_for_path
+            .parent()
+            .map(|p| {
+                p.join("lib")
+                    .join("node_modules")
+                    .join("npm")
+                    .join("bin")
+                    .join("npm-cli.js")
+            })
+            .unwrap_or_default()
+    };
+    if !npm.exists() && !npm_cli.is_file() {
         return Err(format!(
-            "npm not found at {}; Node.js install incomplete",
-            npm.display()
+            "npm not found at {} (nor npm-cli.js at {}); Node.js install incomplete",
+            npm.display(),
+            npm_cli.display()
         ));
     }
     // Integrity-pinned tarball: the expected sha512 is a source
@@ -690,7 +746,16 @@ fn install_supergateway<F: FnMut(&str)>(progress: &mut F) -> Result<(), String> 
         std::env::join_paths(parts).unwrap_or(existing)
     };
     let tarball_str = tarball.to_string_lossy().into_owned();
-    let mut cmd = if cfg!(windows) {
+    let mut cmd = if cfg!(windows) && npm_cli.is_file() {
+        // Spawn node against npm-cli.js directly: no cmd.exe reparse
+        // of prefix/tarball arguments (BatBadBut-safe).
+        let mut c = Command::new(node_bin_for_path.join("node.exe"));
+        c.arg(&npm_cli);
+        c.args(["install", "-g", "--ignore-scripts", "--prefix"]);
+        c.arg(&prefix);
+        c.arg(&tarball_str);
+        c
+    } else if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args([
             "/C",
@@ -745,7 +810,9 @@ fn system_node_major() -> Option<u64> {
     node_major(&version)
 }
 
-/// Install every missing required component (managed, checksum-verified).
+/// Install every missing required component (managed, integrity-checked:
+/// Node/cloudflared digests verified, supergateway tarball pinned,
+/// npm-resolved deps recorded in supergateway-tree.json).
 /// Returns the names of components installed by this call.
 pub fn install_missing<F: FnMut(&str)>(mut progress: F) -> Result<Vec<String>, String> {
     let mut installed = Vec::new();
@@ -963,6 +1030,26 @@ mod tests {
             node_entry_for_shim(Path::new("/nonexistent/supergateway.cmd")),
             None
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_tree_packages_skips_symlinked_dirs() {
+        let dir = std::env::temp_dir().join(format!("span-tree-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pkg = dir.join("node_modules").join("demo-pkg");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"demo-pkg","version":"1.2.3"}"#,
+        )
+        .unwrap();
+        // Symlink loop back to the tree root must not be followed.
+        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+        let mut out = Vec::new();
+        collect_tree_packages(&dir.join("node_modules"), &mut out, 0);
+        assert_eq!(out, vec![("demo-pkg".to_string(), "1.2.3".to_string())]);
         let _ = fs::remove_dir_all(&dir);
     }
 
