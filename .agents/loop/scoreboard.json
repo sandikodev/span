@@ -1,11 +1,11 @@
 {
-  "episodes": 12,
+  "episodes": 13,
   "rewards": {
     "0": 1,
-    "2": 11
+    "2": 12
   },
-  "tests_latest": 90,
-  "tests_delta_total": 39,
+  "tests_latest": 91,
+  "tests_delta_total": 40,
   "commits_ahead_origin": "0",
   "god_modules_loc": [
     [
@@ -18,7 +18,7 @@
     ],
     [
       "src/oauth/store.rs",
-      1285
+      1324
     ],
     [
       "src/oauth/proxy.rs",
@@ -29,6 +29,6 @@
       754
     ]
   ],
-  "unwrap_sites_src": 201,
+  "unwrap_sites_src": 207,
   "note": "mutants kill-rate: not yet measured (baseline episode pending)"
 }

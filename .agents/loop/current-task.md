@@ -167,6 +167,13 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   conditional fchmod + verify), honest backup-chmod reporting in
   corrupt-state error, config-init partial-write cleanup. Gate: 90 passed.
 
+## Episode 6d — Passcode verify parity (DONE, reward +2 ceiling)
+- [x] Ep6c audit: confirm+2. Hoisted unconditional 0600 verify in
+  passcode loader (exact parity with key loader); honest config-init
+  cleanup reporting; doc qualifications. Test red->green; gate 91.
+- [ ] Next: Ep7 (DCR no-evict-on-unauthenticated-register + bounds,
+  passcode throttle/backoff + CSRF/code map caps + passcode floor).
+
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)

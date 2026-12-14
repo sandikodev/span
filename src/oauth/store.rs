@@ -75,7 +75,8 @@ pub struct OAuthStore {
 }
 
 impl OAuthStore {
-    /// Move a corrupt state file aside (unique name, 0600) and build
+    /// Move a corrupt state file aside (unique name; 0600 attempted,
+    /// outcome reported in the error) and build
     /// the loud error. The backup claim in the message is honest: it
     /// reports the rename result instead of asserting success.
     fn corrupt_state_error(state_path: &Path, parse_err: serde_json::Error) -> String {
@@ -125,6 +126,10 @@ impl OAuthStore {
     /// symlinks, generate only on missing/blank, propagate other IO
     /// errors instead of silently rotating the passcode (which would
     /// leave previously issued tokens unexpectedly valid/invalid).
+    /// Intentional divergence from the key loader: passcode content
+    /// rules stay trim-only (hand-written passphrases with interior
+    /// spaces/non-ASCII remain accepted for backcompat); only the
+    /// file-handling guarantees (symlink/bounds/mode) are shared.
     fn load_or_generate_passcode(path: &Path) -> Result<String, String> {
         const MAX_PASSCODE_FILE_BYTES: u64 = 4096;
         let generate = |path: &Path| -> Result<String, String> {
@@ -187,16 +192,19 @@ impl OAuthStore {
             if handle_meta.permissions().mode() & 0o077 != 0 {
                 file.set_permissions(fs::Permissions::from_mode(0o600))
                     .map_err(|e| format!("chmod passcode {}: {e}", path.display()))?;
-                let after = file
-                    .metadata()
-                    .map_err(|e| format!("stat passcode {}: {e}", path.display()))?;
-                if after.permissions().mode() & 0o777 != 0o600 {
-                    return Err(format!(
-                        "passcode file {} permissions {:o} could not be tightened to 0600",
-                        path.display(),
-                        after.permissions().mode() & 0o777
-                    ));
-                }
+            }
+            // Unconditional post-read verify, same as the key loader:
+            // a file loosened (or in any non-0600 mode) during/before
+            // the read must not be accepted as a 0600 secret.
+            let after = file
+                .metadata()
+                .map_err(|e| format!("stat passcode {}: {e}", path.display()))?;
+            if after.permissions().mode() & 0o777 != 0o600 {
+                return Err(format!(
+                    "passcode file {} permissions {:o} could not be tightened to 0600",
+                    path.display(),
+                    after.permissions().mode() & 0o777
+                ));
             }
         }
         Ok(trimmed.to_string())
@@ -827,6 +835,37 @@ mod tests {
             "directory at passcode path must fail loudly, never regenerate over it"
         );
         assert!(dir.join(".oauth-passcode").is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_or_generate_passcode_mode_is_verified_after_load() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-passcode-mode-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let passcode_path = dir.join(".oauth-passcode");
+        fs::write(&passcode_path, "correct-horse-passcode\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // 0400: owner-only but not exactly 0600 — the loader must
+            // verify the exact mode after load, not just skip chmod.
+            fs::set_permissions(&passcode_path, fs::Permissions::from_mode(0o400)).unwrap();
+            assert!(
+                OAuthStore::load_or_init(&dir).is_err(),
+                "non-0600 passcode mode must fail the post-load verify"
+            );
+            // 0644: loose mode is tightened to 0600 and loads fine.
+            fs::set_permissions(&passcode_path, fs::Permissions::from_mode(0o644)).unwrap();
+            let store = OAuthStore::load_or_init(&dir).unwrap();
+            assert_eq!(store.passcode(), "correct-horse-passcode");
+            assert_eq!(
+                fs::metadata(&passcode_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -126,8 +126,13 @@ impl AppConfig {
                                 // Never leave a partial config behind:
                                 // a later init would report "exists".
                                 drop(file);
-                                let _ = fs::remove_file(path);
-                                Err(format!("write {}: {e}", path.display()))
+                                let cleanup_note = match fs::remove_file(path) {
+                                    Ok(()) => String::new(),
+                                    Err(rm_err) => format!(
+                                        "; partial file could not be removed ({rm_err}) — delete it manually before retrying"
+                                    ),
+                                };
+                                Err(format!("write {}: {e}{cleanup_note}", path.display()))
                             }
                         }
                     }
