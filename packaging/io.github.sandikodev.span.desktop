@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Span
+GenericName=MCP Bridge
+Comment=Connect your devices, MCP servers, and AI workflows
+Exec=span-gui
+TryExec=span-gui
+Icon=io.github.sandikodev.span
+Terminal=false
+Categories=Development;Network;Utility;
+Keywords=mcp;ai;tunnel;oauth;agent;
+StartupNotify=true

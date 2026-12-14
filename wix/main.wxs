@@ -1,0 +1,129 @@
+<!--
+  Span Windows Installer (MSI) source.
+
+  This is a plain WiX v3 source file with no templating placeholders, so it can
+  be built both by `cargo wix` on Windows (CI and releases) and by `wixl` from
+  msitools on Linux (local verification: scripts/verify.sh package).
+
+  `cargo wix` supplies Version and CargoTargetBinDir automatically. For wixl,
+  pass:
+
+      wixl -D Version=0.1.0 \
+          -D CargoTargetBinDir=target/x86_64-pc-windows-msvc/release \
+          -o dist/span-0.1.0-x86_64.msi wix/main.wxs
+
+  Both executables are 64-bit; the package is per-machine and installs into
+  Program Files\Span\bin, adding that directory to the system PATH.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+      Id="*"
+      Name="Span"
+      Language="1033"
+      Codepage="1252"
+      Version="$(var.Version)"
+      Manufacturer="sandikodev"
+      UpgradeCode="411f781c-250e-404d-bd8e-8bd8ee2fc9e7">
+
+    <Package
+        Id="*"
+        Keywords="Installer,MCP,CLI"
+        Description="Local-first native bridge connecting your devices, MCP servers, and AI workflows"
+        Manufacturer="sandikodev"
+        InstallerVersion="450"
+        Languages="1033"
+        Compressed="yes"
+        InstallScope="perMachine"
+        SummaryCodepage="1252"
+        Platform="x64" />
+
+    <MajorUpgrade
+        Schedule="afterInstallInitialize"
+        DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
+
+    <Media Id="1" Cabinet="span.cab" EmbedCab="yes" />
+
+    <Icon Id="ProductICO" SourceFile="assets/brand/span.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ProductICO" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="APPLICATIONFOLDER" Name="Span">
+          <Directory Id="Bin" Name="bin">
+            <Component Id="SpanCli" Guid="85d48c54-ac20-4bb6-8674-94e27de5d1a8">
+              <File Id="SpanExe" Name="span.exe" Source="$(var.CargoTargetBinDir)/span.exe" KeyPath="yes" />
+            </Component>
+            <Component Id="SpanGui" Guid="e992dc6b-66b3-4736-8141-540e7826be0a">
+              <File Id="SpanGuiExe" Name="span-gui.exe" Source="$(var.CargoTargetBinDir)/span-gui.exe" KeyPath="yes" />
+            </Component>
+            <Component Id="PathEnv" Guid="f1519bea-0e7b-45a3-bed9-427b6694f72e" KeyPath="yes">
+              <Environment
+                  Id="PATH"
+                  Name="PATH"
+                  Value="[Bin]"
+                  Permanent="no"
+                  Part="last"
+                  Action="set"
+                  System="yes" />
+            </Component>
+          </Directory>
+          <Component Id="LicenseFile" Guid="344eb653-060c-4df9-a60a-4c17fff43e7f">
+            <File Id="LicenseTxt" Name="LICENSE" Source="LICENSE" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="Span" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="23be324f-3bb1-4073-97d3-c045c553f14a">
+        <Shortcut
+            Id="SpanStartMenu"
+            Name="Span"
+            Description="Span desktop control center"
+            Target="[Bin]span-gui.exe"
+            WorkingDirectory="Bin"
+            Icon="ProductICO" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue
+            Root="HKLM"
+            Key="Software\sandikodev\Span"
+            Name="installed"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature
+        Id="Binaries"
+        Title="Span"
+        Description="Installs the Span CLI and desktop control center."
+        Level="1"
+        Display="expand"
+        ConfigurableDirectory="APPLICATIONFOLDER"
+        AllowAdvertise="no"
+        Absent="disallow">
+      <ComponentRef Id="SpanCli" />
+      <ComponentRef Id="SpanGui" />
+      <ComponentRef Id="LicenseFile" />
+      <ComponentRef Id="StartMenuShortcut" />
+
+      <Feature
+          Id="Environment"
+          Title="PATH environment variable"
+          Description="Adds the Span install directory to the system PATH so `span` works from any terminal."
+          Level="1"
+          Absent="allow">
+        <ComponentRef Id="PathEnv" />
+      </Feature>
+    </Feature>
+
+    <UI>
+      <UIRef Id="WixUI_FeatureTree" />
+    </UI>
+  </Product>
+</Wix>

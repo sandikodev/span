@@ -46,3 +46,23 @@ jobs:
         run: cargo test
       - name: Build release binary
         run: cargo build --release
+
+  linux-headless:
+    name: Linux headless (CLI only, no GUI libraries)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # Deliberately no GUI development libraries: this job proves that
+      # `--no-default-features` produces a binary usable on headless hosts.
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (headless)
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
+      - name: Test (headless)
+        run: cargo test --no-default-features
+      - name: Build release binary (headless)
+        run: cargo build --release --no-default-features
