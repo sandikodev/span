@@ -30,15 +30,31 @@
   need re-sync workaround. Persist 0600 like passcode; explicit rotate.
 - Scope: `src/supervisor/stack.rs`, `src/state.rs` (or config dir helper).
 
-## Episode 2b — Internal-key hardening (DONE, reward +2)
+## Episode 2b — Internal-key hardening (DONE, reward +2 CONFIRMED)
 - [x] Auditor verdict on Ep2: pass-with-notes (1 medium, 5 low, 2 info).
   Fixed medium+2 lows: chmod 0600 self-heal on load, 4096B bounded
   read, IO errors propagate (no silent rotate). 3 tests red→green; gate 61.
-- [ ] Deferred lows: TOCTOU (create_new+re-read), WSL staged key via
-  stdin not argv, config.rs create-window, weak-key validation,
-  explicit rotate w/ service restart (Ep2c).
+- [x] Independent re-audit (Ep2b diff): **confirm+2, Ep2 medium CLOSED**,
+  no upgrade to +5 (full gate/mutants not run; auditor ≠ judge).
+- [x] agy second opinion (Gemini 4 Neon High, diff-embedded prompt):
+  PASS-WITH-NOTES, medium CLOSED — converges with OC auditor.
+- [ ] Ep2c queue (residual lows, both auditors): symlink_metadata reject
+  symlinks / open O_NOFOLLOW+fchmod (incl. dangling-symlink != missing);
+  hard-bounded read via handle is_file + take(4097) (stat-then-read
+  race, FIFO/dev-zero); chmod only if mode&0o077!=0 then re-stat;
+  interior control-char/whitespace validation; non-UTF8 fixture test;
+  TOCTOU create_new, WSL staged key via stdin, config.rs create
+  window (mode 0600 at open), weak-key validation, explicit rotate
+  w/ service restart.
 - [ ] PROCESS from Ep3: commit frozen tests as their own first commit
   (sha256 freeze broke under cargo fmt reflow in Ep2b).
+
+## Episode 3 — DONE pending audit (reward +2 ceiling)
+- [x] Frozen tests committed `23f3e65`; span-repair impl (+3 lines,
+  `store.rs` exchange_refresh sliding expiry); orchestrator fmt pass
+  (whitespace-only in frozen tests); orchestrator gate verified: 64 passed.
+- [ ] Ep3 security audit dispatched (`ses_d8bbc0f35ffett6gXhgd82Dchy`).
+- Process rule from Ep3: Test Engineer fmts BEFORE freeze commit (Ep4+).
 
 ## Episode 3 — IN FLIGHT (multi-agent dispatch, 2026-12-14)
 Orchestrator = main session. Dispatched in parallel (non-overlapping scopes):
@@ -49,7 +65,9 @@ Orchestrator = main session. Dispatched in parallel (non-overlapping scopes):
 - agy lane RETRY `sh_274418a17001H1Lkjs2QFuns0e` — FAILED 429: Claude/GPT 5h quota exhausted (resets ~1h)
 - agy lane RETRY2 `sh_27441ca03001ET0KebHoyp7gxs` — FAILED: plan-mode headless auto-denied shell permission (git show), no output
 - agy lane RETRY3 `sh_2744229fc001wgDd1XAbHfGmXI` — diff embedded in prompt (zero shell needed), `--model gemini-4-neon-high --mode plan` → /tmp/opencode/agy-ep2b-audit.txt
-Next on freeze commit: orchestrator commits frozen tests alone, then dispatches span-repair.
+Frozen: tests committed `23f3e65` (extends_expiry RED on base by assertion; 2 characterization green).
+Repair: span-repair `ses_d8bbd5da8ffeiHZ9Bot5C5rBkx` dispatched — exchange_refresh sliding expiry only, no test edits.
+Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orchestrator + reward.
 
 ## Episode 3 — Refresh-token persistent linking
 - Defect: `exchange_refresh` never extends refresh expiry.

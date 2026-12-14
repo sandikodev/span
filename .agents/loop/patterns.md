@@ -18,6 +18,12 @@ is proven by a passing episode (mark PROVEN with episode id).
   not have. Pure merge helpers make this unit-testable. PROVEN ep1
   (`tunnel_health` in `src/cli/inspect.rs`).
 
+- [process] Freeze = fmt-clean tests in their own commit BEFORE
+  repair (Ep3: test-engineer skipped fmt, orchestrator fmt pass was
+  whitespace-only but muddies the freeze). From Ep4 the Test Engineer
+  formats before freezing. PROVEN ep3 (freeze commit 23f3e65 worked:
+  red-by-assertion on base, repair agent touched zero test lines).
+
 ## Candidates (from audit, unproven until an episode passes)
 
 - [config] Anything the supervisor rotates silently at start breaks

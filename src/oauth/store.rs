@@ -307,6 +307,9 @@ impl OAuthStore {
         if record.expires_at <= now_secs() || record.client_id != client_id {
             return Err(("invalid_grant", "refresh token expired or client mismatch"));
         }
+        if let Some(stored) = self.refresh_tokens.get_mut(refresh_token) {
+            stored.expires_at = now_secs() + REFRESH_TTL_SECS;
+        }
         let access = random_token(32);
         self.access_tokens.insert(
             access.clone(),
@@ -445,7 +448,9 @@ mod tests {
 
     // Full code-exchange fixture: returns (dir, store, client, access, refresh).
     // `unique` keeps temp dirs apart so tests can run in parallel.
-    fn store_with_refresh_token(unique: &str) -> (PathBuf, OAuthStore, OAuthClient, String, String) {
+    fn store_with_refresh_token(
+        unique: &str,
+    ) -> (PathBuf, OAuthStore, OAuthClient, String, String) {
         let dir = std::env::temp_dir().join(format!(
             "sg-tray-oauth-store-refresh-{unique}-{}",
             std::process::id()
@@ -539,16 +544,11 @@ mod tests {
 
     #[test]
     fn test_refresh_extends_expiry() {
-        let (dir, mut store, client, access, refresh) =
-            store_with_refresh_token("extends-expiry");
+        let (dir, mut store, client, access, refresh) = store_with_refresh_token("extends-expiry");
         // Backdate the stored refresh record to expire in 60s, as if this
         // token had already been alive for almost its whole lifetime.
         let backdated = now_secs() + 60;
-        store
-            .refresh_tokens
-            .get_mut(&refresh)
-            .unwrap()
-            .expires_at = backdated;
+        store.refresh_tokens.get_mut(&refresh).unwrap().expires_at = backdated;
 
         let before = now_secs();
         let (new_access, new_refresh, expires_in, scope) = store
@@ -584,11 +584,7 @@ mod tests {
     fn test_refresh_expired_still_rejected() {
         let (dir, mut store, client, _access, refresh) =
             store_with_refresh_token("expired-still-rejected");
-        store
-            .refresh_tokens
-            .get_mut(&refresh)
-            .unwrap()
-            .expires_at = now_secs() - 1;
+        store.refresh_tokens.get_mut(&refresh).unwrap().expires_at = now_secs() - 1;
         assert!(
             store
                 .exchange_refresh(&client.client_id, None, &refresh)
