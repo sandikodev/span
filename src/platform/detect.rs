@@ -222,24 +222,24 @@ pub fn command_for_program(program: &Path) -> Command {
         .unwrap_or(false);
     if cfg!(windows) && is_batch {
         if let Some(entry) = node_entry_for_shim(program) {
-            let node = {
-                let p = resolve_program_on_path("node");
-                // A parentless bare fallback is not a usable hit:
-                // probing it could execute a cwd-planted ./node.
-                let usable = p.is_absolute()
-                    && p.is_file()
-                    && crate::platform::runtime::node_major_of(&p).is_some_and(|major| major >= 20);
-                if usable {
-                    p
-                } else if let Some(c) = crate::platform::runtime::managed_candidate("node") {
-                    c
-                } else {
-                    p
-                }
+            let p = resolve_program_on_path("node");
+            // A parentless bare fallback is not a usable hit:
+            // probing it could execute a cwd-planted ./node.
+            let usable = p.is_absolute()
+                && p.is_file()
+                && crate::platform::runtime::node_major_of(&p).is_some_and(|major| major >= 20);
+            let node = if usable {
+                Some(p)
+            } else {
+                crate::platform::runtime::managed_candidate("node")
             };
-            let mut cmd = Command::new(node);
-            cmd.arg(entry);
-            return cmd;
+            if let Some(node) = node {
+                let mut cmd = Command::new(node);
+                cmd.arg(entry);
+                return cmd;
+            }
+            // No usable absolute Node: fall through to the cmd shim
+            // path below instead of spawning a bare `node` name.
         }
         let mut cmd = Command::new("cmd");
         cmd.arg("/C");

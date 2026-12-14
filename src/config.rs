@@ -77,11 +77,21 @@ impl AppConfig {
     /// key gate (`--apiKey` / `--apiKeyFile`, also `=` forms). Without
     /// it, the public tunnel reaches supergateway unauthenticated.
     pub fn has_native_supergateway_auth(&self) -> bool {
-        self.supergateway_extra_args.iter().any(|a| {
-            a == "--apiKey"
-                || a == "--apiKeyFile"
-                || a.starts_with("--apiKey=")
-                || a.starts_with("--apiKeyFile=")
+        let args = &self.supergateway_extra_args;
+        args.iter().enumerate().any(|(i, a)| {
+            let next_nonempty = || args.get(i + 1).is_some_and(|v| !v.is_empty());
+            if let Some(v) = a.strip_prefix("--apiKey=") {
+                !v.is_empty()
+            } else if let Some(v) = a.strip_prefix("--apiKeyFile=") {
+                !v.is_empty() && Path::new(v).is_file()
+            } else if a == "--apiKey" {
+                next_nonempty()
+            } else if a == "--apiKeyFile" {
+                args.get(i + 1)
+                    .is_some_and(|v| !v.is_empty() && Path::new(v).is_file())
+            } else {
+                false
+            }
         })
     }
 }
@@ -228,119 +238,9 @@ impl AppConfig {
     }
 }
 
-pub fn write_secret_file(path: &Path, content: &str) -> std::io::Result<()> {
-    // Atomic secret write (Ep6, from deep-sweep mediums): refuse to
-    // follow a symlink at the final path, create the temp file with
-    // 0600 from the start (no umask-readable window), fsync, then
-    // rename over the destination. Mirrors the state-file pattern in
-    // src/state.rs.
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("refusing to follow symlink at {}", path.display()),
-        ));
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "secret".to_string());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}-{nanos}", std::process::id()));
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = opts.open(&tmp)?;
-        use std::io::Write as _;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, path)
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    } else {
-        // Best-effort parent-directory durability for the rename
-        // (unix): without it a power loss can lose the new file.
-        #[cfg(unix)]
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-            && let Ok(dir) = fs::File::open(parent)
-        {
-            let _ = dir.sync_all();
-        }
-    }
-    write_result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_write_secret_file_atomic_0600_and_no_leftovers() {
-        let dir = std::env::temp_dir().join(format!("span-secret-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("nested").join("secret.txt");
-
-        write_secret_file(&path, "alpha\n").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\n");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-
-        write_secret_file(&path, "beta\n").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "beta\n");
-        let leftovers: Vec<String> = fs::read_dir(dir.join("nested"))
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|name| name != "secret.txt")
-            .collect();
-        assert!(
-            leftovers.is_empty(),
-            "temp files left behind: {leftovers:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_write_secret_file_rejects_symlink_without_touching_target() {
-        let dir =
-            std::env::temp_dir().join(format!("span-secret-symlink-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("target.txt");
-        fs::write(&target, "original\n").unwrap();
-        let path = dir.join("secret-link");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-
-        assert!(
-            write_secret_file(&path, "replaced\n").is_err(),
-            "writing through a symlink must be rejected"
-        );
-        assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
-        let _ = fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn test_config_roundtrip_toml() {
@@ -367,8 +267,24 @@ mod tests {
     fn test_native_auth_detection_and_legacy_oauth_keys_ignored() {
         let mut cfg = AppConfig::default();
         assert!(!cfg.has_native_supergateway_auth());
-        cfg.supergateway_extra_args = vec!["--apiKeyFile=/tmp/keys".into()];
+        // Empty values and dangling flags do not count as auth.
+        cfg.supergateway_extra_args = vec!["--apiKey=".into()];
+        assert!(!cfg.has_native_supergateway_auth());
+        cfg.supergateway_extra_args = vec!["--apiKeyFile".into()];
+        assert!(!cfg.has_native_supergateway_auth());
+        cfg.supergateway_extra_args = vec!["--apiKeyFile=/nonexistent/keys".into()];
+        assert!(!cfg.has_native_supergateway_auth());
+        cfg.supergateway_extra_args = vec!["--apiKey".into(), "secret".into()];
         assert!(cfg.has_native_supergateway_auth());
+        // --apiKeyFile counts only when the file actually exists.
+        let key_dir = std::env::temp_dir().join(format!("sg-tray-authkey-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&key_dir);
+        fs::create_dir_all(&key_dir).unwrap();
+        let key_file = key_dir.join("keys.txt");
+        fs::write(&key_file, "k\n").unwrap();
+        cfg.supergateway_extra_args = vec![format!("--apiKeyFile={}", key_file.display())];
+        assert!(cfg.has_native_supergateway_auth());
+        let _ = fs::remove_dir_all(&key_dir);
 
         // Legacy pre-simplify keys (oauth_mode/oauth_port/...) in an
         // existing user config must be ignored, not brick loading.

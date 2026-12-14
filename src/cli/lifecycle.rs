@@ -374,14 +374,22 @@ pub fn cleanup_stale() -> Result<bool, CliError> {
 
 /// `span tunnel login`: browser sign-in for named tunnels.
 pub fn tunnel_login(cli: &Cli) -> Result<u8, CliError> {
-    let status = std::process::Command::new("cloudflared")
+    // Resolve like every other spawn: absolute PATH hit or bundled /
+    // managed candidate, never a bare name (Windows cwd search).
+    let resolved = crate::platform::detect::resolve_program_on_path("cloudflared");
+    let prog = if resolved.is_absolute() && resolved.is_file() {
+        resolved
+    } else if let Some(c) = crate::platform::runtime::managed_candidate("cloudflared") {
+        c
+    } else {
+        return Err(CliError::failure(
+            "cloudflared not found in PATH or bundled runtimes (install it manually or use a bundled release archive)",
+        ));
+    };
+    let status = crate::platform::detect::command_for_program(&prog)
         .args(["tunnel", "login"])
         .status()
-        .map_err(|e| {
-            CliError::failure(format!(
-                "run cloudflared tunnel login: {e} (install cloudflared manually or use a bundled release archive)"
-            ))
-        })?;
+        .map_err(|e| CliError::failure(format!("run cloudflared tunnel login: {e}")))?;
     if cli.mode().is_json() {
         output::print_json(
             "tunnel",

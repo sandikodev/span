@@ -305,6 +305,27 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn pinned_versions_match_runtimes_json() {
+        let text = include_str!("../../runtimes.json");
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(v["node_version"], NODE_VERSION);
+        assert_eq!(v["supergateway_version"], SUPERGATEWAY_VERSION);
+        assert_eq!(
+            v["supergateway_tarball_sha512_b64"],
+            SUPERGATEWAY_TARBALL_SHA512_B64
+        );
+        assert_eq!(v["cloudflared_version"], CLOUDFLARED_VERSION);
+        for key in [
+            "cloudflared_linux_amd64_sha256",
+            "cloudflared_windows_amd64_sha256",
+        ] {
+            let h = v[key].as_str().expect("sha256 pin present");
+            assert_eq!(h.len(), 64, "{key} must be a sha256 hex digest");
+            assert!(h.chars().all(|c| c.is_ascii_hexdigit()), "{key}: {h}");
+        }
+    }
+
+    #[test]
     fn prepend_dirs_only_for_missing_components() {
         // Everything found on the system: no managed/bundled dirs are
         // prepended, so existing installs are never shadowed.

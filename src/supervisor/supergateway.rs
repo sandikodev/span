@@ -12,12 +12,27 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Span pins --config/--host/--port itself; user extra args must
+/// not silently override the loopback binding.
+fn validate_extra_args(args: &[String]) -> Result<(), String> {
+    for a in args {
+        let key = a.split('=').next().unwrap_or(a.as_str());
+        if matches!(key, "--host" | "--port" | "--config") {
+            return Err(format!(
+                "supergateway_extra_args must not override {key}: Span pins --config/--host/--port itself"
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl StackController {
     pub(super) fn start_supergateway(
         &self,
         cfg: &AppConfig,
         target: &ResolvedTarget,
     ) -> Result<(), String> {
+        validate_extra_args(&cfg.supergateway_extra_args)?;
         self.stop_service(ServiceId::Supergateway);
         let target_env = TargetEnv::from(target);
         let cfg_arg = cfg.config_path.to_string_lossy().into_owned();
@@ -105,11 +120,39 @@ impl StackController {
         if !cfg.has_native_supergateway_auth() {
             self.push_log(
                 ServiceId::Supergateway,
-                false,
+                true,
                 "Warning: no supergateway API key configured (--apiKey/--apiKeyFile); anyone who can reach the tunnel URL can use your MCP servers.".into(),
             );
         }
         (self.wake)();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_extra_args;
+
+    #[test]
+    fn extra_args_cannot_override_pinned_flags() {
+        for bad in [
+            "--host",
+            "--host=0.0.0.0",
+            "--port",
+            "--port=9000",
+            "--config",
+            "--config=/tmp/x",
+        ] {
+            assert!(
+                validate_extra_args(&[bad.to_string()]).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+        for ok in ["--apiKeyFile", "/tmp/keys", "--cors", "--apiKey=secret"] {
+            assert!(
+                validate_extra_args(&[ok.to_string()]).is_ok(),
+                "{ok} must be allowed"
+            );
+        }
     }
 }

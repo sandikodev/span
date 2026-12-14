@@ -125,11 +125,13 @@ jobs:
           Invoke-WebRequest "https://registry.npmjs.org/supergateway/-/$sgTgz" -OutFile $sgTgz
           $sha = [System.Security.Cryptography.SHA512]::Create()
           $sgBytes = $sha.ComputeHash([System.IO.File]::ReadAllBytes("$PWD/$sgTgz"))
-          if ([Convert]::ToBase64String($sgBytes) -ne $pins.supergateway_tarball_sha512_b64) { throw "supergateway tarball sha512 mismatch" }
+          if ([Convert]::ToBase64String($sgBytes) -cne $pins.supergateway_tarball_sha512_b64) { throw "supergateway tarball sha512 mismatch" }
           npm install -g --ignore-scripts --prefix "$dest/supergateway" "$PWD/$sgTgz"
           if ($LASTEXITCODE -ne 0) { throw "npm install supergateway failed" }
 
           Invoke-WebRequest "https://github.com/cloudflare/cloudflared/releases/download/$($pins.cloudflared_version)/cloudflared-windows-amd64.exe" -OutFile "$dest/bin/cloudflared.exe"
+          $cfHash = (Get-FileHash "$dest/bin/cloudflared.exe" -Algorithm SHA256).Hash.ToLower()
+          if ($cfHash -cne $pins.cloudflared_windows_amd64_sha256) { throw "cloudflared sha256 mismatch" }
 
           $zip = "release-assets/span-$version-windows-x86_64.zip"
           Compress-Archive -Force -Path "$stage/*" -DestinationPath $zip

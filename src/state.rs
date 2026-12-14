@@ -21,7 +21,7 @@ pub const STATE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceEntry {
-    /// `supergateway`, `oauth`, or `tunnel`.
+    /// `supergateway` or `tunnel`.
     pub id: String,
     /// `stopped`, `starting`, `running`, or `failed`.
     pub state: String,

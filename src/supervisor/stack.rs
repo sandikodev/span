@@ -231,6 +231,14 @@ impl StackController {
         target: &ResolvedTarget,
         _preflight: &PreflightReport,
     ) -> Result<(), String> {
+        for a in &cfg.extra_tunnel_args {
+            let key = a.split('=').next().unwrap_or(a.as_str());
+            if matches!(key, "--url" | "--token-file") {
+                return Err(format!(
+                    "extra_tunnel_args must not override {key}: the tunnel endpoint is set by Span from tunnel config"
+                ));
+            }
+        }
         let provider = crate::supervisor::tunnel::provider_by_name(&cfg.tunnel_provider)?;
         let spec = crate::supervisor::tunnel::TunnelSpec {
             local_port: cfg.supergateway_port,
@@ -467,6 +475,30 @@ mod tests {
             "got: {err}"
         );
         assert!(err.contains("cloudflared"), "got: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_start_tunnel_rejects_endpoint_override_in_extra_args() {
+        let dir =
+            std::env::temp_dir().join(format!("span-tunnel-override-test-{}", std::process::id()));
+        let controller = test_controller(&dir);
+        let cfg = AppConfig {
+            extra_tunnel_args: vec!["--url".to_string(), "http://127.0.0.1:9999".to_string()],
+            ..Default::default()
+        };
+        let report = crate::platform::preflight::PreflightReport {
+            endpoints: Vec::new(),
+            items: Vec::new(),
+        };
+        let err = controller
+            .start_tunnel(
+                &cfg,
+                &crate::platform::detect::ResolvedTarget::UnixNative,
+                &report,
+            )
+            .unwrap_err();
+        assert!(err.contains("must not override --url"), "got: {err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

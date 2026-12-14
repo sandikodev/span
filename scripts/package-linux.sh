@@ -53,7 +53,8 @@ step "Building release binaries (Linux)"
 cargo build --release --locked
 
 stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
+dl_dir="$(mktemp -d)"
+trap 'rm -rf "$stage" "$dl_dir"' EXIT
 
 install -m 0755 target/release/span "$stage/span"
 install -m 0755 target/release/span-gui "$stage/span-gui"
@@ -68,6 +69,7 @@ PIN_NODE="$(jq -r .node_version "$ROOT/runtimes.json")"
 PIN_SUPERGATEWAY="$(jq -r .supergateway_version "$ROOT/runtimes.json")"
 PIN_SUPERGATEWAY_SHA512="$(jq -r .supergateway_tarball_sha512_b64 "$ROOT/runtimes.json")"
 PIN_CLOUDFLARED="$(jq -r .cloudflared_version "$ROOT/runtimes.json")"
+PIN_CLOUDFLARED_SHA256="$(jq -r .cloudflared_linux_amd64_sha256 "$ROOT/runtimes.json")"
 
 verify_supergateway_tarball() {
     local actual
@@ -88,16 +90,17 @@ bundle_linux_runtimes() {
     mkdir -p "$dest/bin"
     step "Bundling Node v${PIN_NODE} (linux-x64, sha256-verified)"
     local node_tar="node-v${PIN_NODE}-linux-x64.tar.xz"
-    curl -fsSL "https://nodejs.org/dist/v${PIN_NODE}/${node_tar}" -o "/tmp/${node_tar}"
-    curl -fsSL "https://nodejs.org/dist/v${PIN_NODE}/SHASUMS256.txt" -o /tmp/node-shasums.txt
-    (cd /tmp && grep " ${node_tar}\$" node-shasums.txt | sha256sum -c -)
+    curl -fsSL "https://nodejs.org/dist/v${PIN_NODE}/${node_tar}" -o "$dl_dir/${node_tar}"
+    curl -fsSL "https://nodejs.org/dist/v${PIN_NODE}/SHASUMS256.txt" -o "$dl_dir/node-shasums.txt"
+    (cd "$dl_dir" && grep " ${node_tar}\$" node-shasums.txt | sha256sum -c -)
     mkdir -p "$dest/node-v${PIN_NODE}-linux-x64"
-    tar -xJf "/tmp/${node_tar}" -C "$dest/node-v${PIN_NODE}-linux-x64" --strip-components=1
+    tar -xJf "$dl_dir/${node_tar}" -C "$dest/node-v${PIN_NODE}-linux-x64" --strip-components=1
     step "Bundling supergateway ${PIN_SUPERGATEWAY} (npm prefix, sha512-pinned)"
-    fetch_supergateway_tarball "/tmp/supergateway-${PIN_SUPERGATEWAY}.tgz"
-    npm install -g --ignore-scripts --prefix "$dest/supergateway" "/tmp/supergateway-${PIN_SUPERGATEWAY}.tgz"
+    fetch_supergateway_tarball "$dl_dir/supergateway-${PIN_SUPERGATEWAY}.tgz"
+    npm install -g --ignore-scripts --prefix "$dest/supergateway" "$dl_dir/supergateway-${PIN_SUPERGATEWAY}.tgz"
     step "Bundling cloudflared ${PIN_CLOUDFLARED} (linux-amd64)"
     curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${PIN_CLOUDFLARED}/cloudflared-linux-amd64" -o "$dest/bin/cloudflared"
+    echo "${PIN_CLOUDFLARED_SHA256}  $dest/bin/cloudflared" | sha256sum -c -
     chmod +x "$dest/bin/cloudflared"
 }
 
@@ -122,7 +125,7 @@ if command -v cargo-xwin >/dev/null 2>&1 && rustup target list --installed 2>/de
     RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --locked --target x86_64-pc-windows-msvc
 
     win_stage="$(mktemp -d)"
-    trap 'rm -rf "$stage" "$win_stage"' EXIT
+    trap 'rm -rf "$stage" "$win_stage" "$dl_dir"' EXIT
     install -m 0755 target/x86_64-pc-windows-msvc/release/span.exe "$win_stage/span.exe"
     install -m 0755 target/x86_64-pc-windows-msvc/release/span-gui.exe "$win_stage/span-gui.exe"
     install -m 0644 LICENSE README.md CHANGELOG.md "$win_stage/"

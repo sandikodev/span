@@ -1,6 +1,7 @@
 //! `doctor` command: preflight report plus Span-specific items.
 
 use super::{Cli, CliError, EXIT_FAILURE, EXIT_OK};
+use crate::config::default_config_toml_path;
 use crate::output;
 use crate::platform::detect::detect_environment;
 use crate::platform::preflight::{CheckStatus, OsCommandRunner, run_preflight};
@@ -97,6 +98,26 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
             detail: format!("unknown tunnel provider '{}'", cfg.tunnel_provider),
             remediation: Some(
                 "Supported providers: cloudflared. Fix tunnel_provider in config.toml.".to_string(),
+            ),
+        });
+    }
+
+    // Legacy pre-simplify OAuth keys deserialize but are ignored;
+    // warn once so an old built-in-auth setup does not silently
+    // become unauthenticated exposure.
+    let cfg_path = cli.config.clone().unwrap_or_else(default_config_toml_path);
+    if let Ok(text) = std::fs::read_to_string(&cfg_path)
+        && text.contains("oauth_")
+    {
+        items.push(DoctorItem {
+            name: "Legacy config".to_string(),
+            status: "warning",
+            detail:
+                "config contains pre-simplify OAuth keys (oauth_mode/oauth_port/...), now ignored"
+                    .to_string(),
+            remediation: Some(
+                "Remove the legacy keys. If you need authentication, set supergateway_extra_args with --apiKeyFile."
+                    .to_string(),
             ),
         });
     }
