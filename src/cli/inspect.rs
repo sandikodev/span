@@ -1,0 +1,662 @@
+//! Read-only inspection commands: `version`, `info`, `status`, `doctor`.
+
+use super::{Cli, CliError, EXIT_FAILURE, EXIT_OK};
+use crate::config::{
+    AppConfig, OAuthMode, TargetPreference, default_app_dir, default_config_toml_path,
+    default_servers_json_path,
+};
+use crate::output::{self, Mode};
+use crate::platform::detect::{
+    check_loopback_port_free, check_tcp_reachable, detect_environment,
+    detect_running_in_wsl_distro, resolve_binary_in_target,
+};
+use crate::platform::preflight::{CheckStatus, CommandRunner, OsCommandRunner, run_preflight};
+use crate::platform::{ResolvedTarget, TargetEnv};
+use crate::state::Presence;
+use serde::Serialize;
+use std::time::Duration;
+
+const SCHEMA_VERSION: u32 = crate::output::SCHEMA_VERSION;
+
+#[derive(Serialize)]
+struct VersionInfo {
+    name: &'static str,
+    version: &'static str,
+    commit: &'static str,
+    rustc: &'static str,
+    target: &'static str,
+    features: Vec<&'static str>,
+    schema_version: u32,
+}
+
+fn version_info() -> VersionInfo {
+    let mut features = vec!["cli"];
+    if cfg!(feature = "gui") {
+        features.push("gui");
+    }
+    VersionInfo {
+        name: env!("CARGO_PKG_NAME"),
+        version: env!("CARGO_PKG_VERSION"),
+        commit: option_env!("SPAN_GIT_COMMIT").unwrap_or("unknown"),
+        rustc: option_env!("SPAN_RUSTC_VERSION").unwrap_or("unknown"),
+        target: option_env!("SPAN_BUILD_TARGET").unwrap_or(std::env::consts::ARCH),
+        features,
+        schema_version: SCHEMA_VERSION,
+    }
+}
+
+pub fn version(mode: Mode) -> Result<u8, CliError> {
+    let info = version_info();
+    if mode.is_json() {
+        output::print_json("version", &info);
+    } else {
+        println!("span {} ({})", info.version, info.commit);
+        println!("rustc {} · target {}", info.rustc, info.target);
+        println!("features: {}", info.features.join(", "));
+    }
+    Ok(EXIT_OK)
+}
+
+#[derive(Serialize)]
+struct OsInfo {
+    os: &'static str,
+    arch: &'static str,
+    family: &'static str,
+    distro: String,
+}
+
+#[derive(Serialize)]
+struct EnvironmentInfo {
+    native: bool,
+    wsl_distro: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PathsInfo {
+    config_dir: String,
+    config_toml: String,
+    config_exists: bool,
+    servers_json: String,
+    servers_exists: bool,
+    state_dir: String,
+    logs_dir: String,
+}
+
+#[derive(Serialize)]
+struct TargetsInfo {
+    preference: String,
+    recommended: String,
+    available: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ToolInfo {
+    name: &'static str,
+    found: bool,
+    path: Option<String>,
+    version: Option<String>,
+}
+
+#[derive(Serialize)]
+struct InfoReport {
+    version: &'static str,
+    commit: &'static str,
+    os: OsInfo,
+    environment: EnvironmentInfo,
+    paths: PathsInfo,
+    targets: TargetsInfo,
+    tools: Vec<ToolInfo>,
+}
+
+fn os_label() -> String {
+    if cfg!(target_os = "windows") {
+        return "Windows".to_string();
+    }
+    if let Ok(raw) = std::fs::read_to_string("/etc/os-release") {
+        for line in raw.lines() {
+            if let Some(value) = line.strip_prefix("PRETTY_NAME=") {
+                return value.trim_matches('"').to_string();
+            }
+        }
+    }
+    std::env::consts::OS.to_string()
+}
+
+fn preference_label(preference: &TargetPreference) -> String {
+    match preference {
+        TargetPreference::Auto => "auto".to_string(),
+        TargetPreference::Native => "native".to_string(),
+        TargetPreference::Wsl(Some(distro)) => format!("wsl:{distro}"),
+        TargetPreference::Wsl(None) => "wsl:auto".to_string(),
+    }
+}
+
+fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+fn tool_info(target: &ResolvedTarget, name: &'static str) -> ToolInfo {
+    let path = resolve_binary_in_target(target, name);
+    let runner = OsCommandRunner;
+    let result = runner.run(&TargetEnv::from(target), name, &["--version"]);
+    let version = first_line(&result.stdout).or_else(|| first_line(&result.stderr));
+    let found = path.is_some() || result.ok || version.is_some();
+    ToolInfo {
+        name,
+        found,
+        path,
+        version: if found { version } else { None },
+    }
+}
+
+fn build_info(cli: &Cli) -> Result<InfoReport, CliError> {
+    let cfg = cli.load_config()?;
+    let scan = detect_environment(&cfg.target);
+    let config_toml = default_config_toml_path();
+    let servers_json = default_servers_json_path();
+    let app_dir = default_app_dir();
+
+    let recommended = scan.recommended.clone();
+    let available = scan
+        .available_targets
+        .iter()
+        .map(ResolvedTarget::label)
+        .collect::<Vec<_>>();
+
+    let tools = ["bun", "node", "supergateway", "cloudflared"]
+        .into_iter()
+        .map(|name| tool_info(&recommended, name))
+        .collect::<Vec<_>>();
+
+    let info = version_info();
+    Ok(InfoReport {
+        version: info.version,
+        commit: info.commit,
+        os: OsInfo {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            family: std::env::consts::FAMILY,
+            distro: os_label(),
+        },
+        environment: EnvironmentInfo {
+            native: !cfg!(target_os = "windows"),
+            wsl_distro: detect_running_in_wsl_distro(),
+        },
+        paths: PathsInfo {
+            config_dir: app_dir.display().to_string(),
+            config_exists: config_toml.exists(),
+            config_toml: config_toml.display().to_string(),
+            servers_exists: servers_json.exists(),
+            servers_json: servers_json.display().to_string(),
+            state_dir: crate::config::state_dir().display().to_string(),
+            logs_dir: crate::config::logs_dir().display().to_string(),
+        },
+        targets: TargetsInfo {
+            preference: preference_label(&cfg.target),
+            recommended: recommended.label(),
+            available,
+        },
+        tools,
+    })
+}
+
+pub fn info(cli: &Cli) -> Result<u8, CliError> {
+    let report = build_info(cli)?;
+    if cli.mode().is_json() {
+        output::print_json("info", &report);
+        return Ok(EXIT_OK);
+    }
+
+    println!("span {} ({})", report.version, report.commit);
+    let rows = vec![
+        (
+            "Platform".to_string(),
+            format!(
+                "{} ({}, {})",
+                report.os.distro, report.os.family, report.os.arch
+            ),
+        ),
+        (
+            "Environment".to_string(),
+            match &report.environment.wsl_distro {
+                Some(distro) => format!("WSL: {distro}"),
+                None => "native".to_string(),
+            },
+        ),
+        ("Target".to_string(), report.targets.recommended.clone()),
+        ("Available".to_string(), report.targets.available.join(", ")),
+        ("Config dir".to_string(), report.paths.config_dir.clone()),
+        (
+            "config.toml".to_string(),
+            format!(
+                "{} ({})",
+                report.paths.config_toml,
+                if report.paths.config_exists {
+                    "found"
+                } else {
+                    "not created yet"
+                }
+            ),
+        ),
+        (
+            "servers.json".to_string(),
+            format!(
+                "{} ({})",
+                report.paths.servers_json,
+                if report.paths.servers_exists {
+                    "found"
+                } else {
+                    "missing"
+                }
+            ),
+        ),
+    ];
+    output::print_rows(&rows);
+
+    println!("\nTools on target:");
+    for tool in &report.tools {
+        if tool.found {
+            println!(
+                "  {:<13} {}{}",
+                tool.name,
+                tool.version.as_deref().unwrap_or("(version unknown)"),
+                tool.path
+                    .as_deref()
+                    .map(|p| format!("  [{p}]"))
+                    .unwrap_or_default()
+            );
+        } else {
+            println!("  {:<13} not found", tool.name);
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+#[derive(Serialize)]
+struct ServiceStatus {
+    id: String,
+    state: String,
+    port: u16,
+    listening: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+#[derive(Serialize)]
+struct StatusReport {
+    running: bool,
+    /// `running`, `stopped`, `stale`, or `unreadable`.
+    status: &'static str,
+    reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supervisor_pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<u64>,
+    target: String,
+    config_toml: String,
+    config_exists: bool,
+    oauth_mode: &'static str,
+    services: Vec<ServiceStatus>,
+    tunnel_url: Option<String>,
+    log_path: String,
+}
+
+fn port_for(id: &str, cfg: &AppConfig) -> u16 {
+    match id {
+        "supergateway" => cfg.supergateway_port,
+        "oauth" => cfg.oauth_port,
+        _ => 0,
+    }
+}
+
+fn live(listening: bool, port: u16) -> bool {
+    port > 0 && listening
+}
+
+/// Health of the tunnel service, which has no loopback port to probe:
+/// a public URL in state is the reachability signal, not a TCP dial.
+/// Returns (reported state, detail).
+fn tunnel_health(
+    recorded_state: &str,
+    recorded_detail: &Option<String>,
+    tunnel_url: Option<&str>,
+) -> (String, Option<String>) {
+    match recorded_state {
+        "running" if tunnel_url.is_some() => ("running".to_string(), None),
+        "running" => (
+            "unhealthy".to_string(),
+            Some("tunnel process is running but no public URL has been assigned yet".to_string()),
+        ),
+        "starting" => ("starting".to_string(), tunnel_url.map(ToString::to_string)),
+        other => (other.to_string(), recorded_detail.clone()),
+    }
+}
+
+pub fn status(cli: &Cli) -> Result<u8, CliError> {
+    let cfg = cli.load_config()?;
+    let scan = detect_environment(&cfg.target);
+    let config_toml = default_config_toml_path();
+    let log_path = crate::state::stack_log_path();
+
+    let oauth_mode = match &cfg.oauth_mode {
+        OAuthMode::BuiltIn => "built-in",
+        OAuthMode::External { .. } => "external",
+        OAuthMode::Disabled => "disabled",
+    };
+
+    let inspect = crate::state::inspect();
+    let (running, status_kind, reason, state) = match inspect {
+        Err(err) => (false, "unreadable", err, None),
+        Ok((Presence::Absent, _)) => (
+            false,
+            "stopped",
+            "no supervisor state file (Span is not supervising a stack)".to_string(),
+            None,
+        ),
+        Ok((Presence::Stale, Some(state))) => (
+            false,
+            "stale",
+            format!(
+                "supervisor pid {} is gone but left state behind; `span start` replaces it, `span stop` cleans it up",
+                state.supervisor_pid
+            ),
+            Some(state),
+        ),
+        Ok((Presence::Running, Some(state))) => (
+            true,
+            "running",
+            "supervisor is running".to_string(),
+            Some(state),
+        ),
+        Ok((_, None)) => (false, "stopped", "no supervisor state".to_string(), None),
+    };
+
+    // Merge recorded state with live probes. A service that claims to be
+    // running but does not accept connections is reported as unhealthy, not
+    // silently trusted.
+    let services = match &state {
+        Some(state) => state
+            .services
+            .iter()
+            .map(|entry| {
+                let port = port_for(&entry.id, &cfg);
+                // The tunnel has no loopback port; its assigned public
+                // URL is the listening signal (see `tunnel_health`).
+                let listening = if entry.id == "tunnel" {
+                    state.tunnel_url.is_some()
+                } else if port == 0 {
+                    false
+                } else {
+                    check_tcp_reachable(port, Duration::from_millis(300))
+                };
+                let (service_state, detail) = if !running {
+                    // The supervisor is gone; recorded "running" states are
+                    // historical, not current.
+                    ("stopped".to_string(), None)
+                } else if entry.id == "tunnel" {
+                    tunnel_health(&entry.state, &entry.detail, state.tunnel_url.as_deref())
+                } else if entry.state == "running" && !live(listening, port) {
+                    (
+                        "unhealthy".to_string(),
+                        Some(format!(
+                            "state says running but 127.0.0.1:{port} is not accepting connections"
+                        )),
+                    )
+                } else {
+                    (entry.state.clone(), entry.detail.clone())
+                };
+                ServiceStatus {
+                    id: entry.id.clone(),
+                    state: service_state,
+                    port,
+                    listening,
+                    detail,
+                }
+            })
+            .collect(),
+        None => ["supergateway", "oauth", "tunnel"]
+            .into_iter()
+            .map(|id| {
+                let port = port_for(id, &cfg);
+                ServiceStatus {
+                    id: id.to_string(),
+                    state: if id == "oauth" && oauth_mode == "disabled" {
+                        "disabled".to_string()
+                    } else {
+                        "stopped".to_string()
+                    },
+                    port,
+                    listening: port > 0 && check_tcp_reachable(port, Duration::from_millis(300)),
+                    detail: None,
+                }
+            })
+            .collect(),
+    };
+
+    let report = StatusReport {
+        running,
+        status: status_kind,
+        reason,
+        supervisor_pid: state.as_ref().map(|state| state.supervisor_pid),
+        started_at: state.as_ref().map(|state| state.started_at),
+        target: state
+            .as_ref()
+            .map(|state| state.target.clone())
+            .unwrap_or_else(|| scan.recommended.label()),
+        config_toml: config_toml.display().to_string(),
+        config_exists: config_toml.exists(),
+        oauth_mode,
+        services,
+        tunnel_url: state.as_ref().and_then(|state| state.tunnel_url.clone()),
+        log_path: log_path.display().to_string(),
+    };
+
+    if cli.mode().is_json() {
+        output::print_json("status", &report);
+        return Ok(EXIT_OK);
+    }
+
+    println!("span status");
+    let supervisor = match (report.running, report.supervisor_pid) {
+        (true, Some(pid)) => format!("running (pid {pid})"),
+        (_, Some(pid)) => format!("{} (pid {pid})", report.status),
+        _ => report.status.to_string(),
+    };
+    let rows = vec![
+        ("Supervisor".to_string(), supervisor),
+        ("Detail".to_string(), report.reason.clone()),
+        ("Target".to_string(), report.target.clone()),
+        ("OAuth mode".to_string(), report.oauth_mode.to_string()),
+        (
+            "config.toml".to_string(),
+            format!(
+                "{} ({})",
+                report.config_toml,
+                if report.config_exists {
+                    "found"
+                } else {
+                    "not created yet"
+                }
+            ),
+        ),
+        ("Log".to_string(), report.log_path.clone()),
+    ];
+    output::print_rows(&rows);
+
+    println!("\nServices:");
+    let width = report
+        .services
+        .iter()
+        .map(|service| service.id.len())
+        .max()
+        .unwrap_or(0);
+    for service in &report.services {
+        let port = if service.port == 0 {
+            "—".to_string()
+        } else if service.listening {
+            format!("127.0.0.1:{} listening", service.port)
+        } else if check_loopback_port_free(service.port) {
+            format!("127.0.0.1:{} free", service.port)
+        } else {
+            format!("127.0.0.1:{} in use", service.port)
+        };
+        let detail = service
+            .detail
+            .as_deref()
+            .map(|detail| format!(" — {detail}"))
+            .unwrap_or_default();
+        println!(
+            "  {:<width$}  {:<10} {port}{detail}",
+            service.id,
+            service.state,
+            width = width
+        );
+    }
+
+    if let Some(url) = &report.tunnel_url {
+        println!("\nTunnel: {url}");
+    }
+    Ok(EXIT_OK)
+}
+
+#[derive(Serialize)]
+struct DoctorItem {
+    name: String,
+    status: &'static str,
+    detail: String,
+    remediation: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DoctorReport {
+    target: String,
+    ok: bool,
+    errors: usize,
+    warnings: usize,
+    items: Vec<DoctorItem>,
+}
+
+fn status_label(status: &CheckStatus) -> &'static str {
+    match status {
+        CheckStatus::Ok => "ok",
+        CheckStatus::Warning => "warning",
+        CheckStatus::Error => "error",
+    }
+}
+
+pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
+    let cfg = cli.load_config()?;
+    let scan = detect_environment(&cfg.target);
+    let target = scan.recommended;
+    let runner = OsCommandRunner;
+    let report = run_preflight(&cfg, &target, &runner);
+
+    let items = report
+        .items
+        .iter()
+        .map(|item| DoctorItem {
+            name: item.name.clone(),
+            status: status_label(&item.status),
+            detail: item.detail.clone(),
+            remediation: item.remediation.clone(),
+        })
+        .collect::<Vec<_>>();
+    let errors = report
+        .items
+        .iter()
+        .filter(|item| item.status == CheckStatus::Error)
+        .count();
+    let warnings = report
+        .items
+        .iter()
+        .filter(|item| item.status == CheckStatus::Warning)
+        .count();
+
+    let doctor = DoctorReport {
+        target: target.label(),
+        ok: errors == 0,
+        errors,
+        warnings,
+        items,
+    };
+
+    if cli.mode().is_json() {
+        output::print_json("doctor", &doctor);
+    } else {
+        println!("span doctor · target {}", doctor.target);
+        for item in &doctor.items {
+            println!("[{:<7}] {} — {}", item.status, item.name, item.detail);
+            if let Some(remediation) = &item.remediation {
+                println!("          ↳ {remediation}");
+            }
+        }
+        println!(
+            "\n{} error(s), {} warning(s)",
+            doctor.errors, doctor.warnings
+        );
+    }
+
+    if doctor.ok {
+        Ok(EXIT_OK)
+    } else {
+        Ok(EXIT_FAILURE)
+    }
+}
+
+/// Used by the GUI-agnostic commands to report a configuration summary.
+pub fn config_summary(cfg: &AppConfig) -> String {
+    format!(
+        "target={} supergateway_port={} oauth_port={} oauth_mode={:?}",
+        preference_label(&cfg.target),
+        cfg.supergateway_port,
+        cfg.oauth_port,
+        cfg.oauth_mode
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tunnel_health;
+
+    #[test]
+    fn tunnel_running_with_url_is_running() {
+        let (state, detail) =
+            tunnel_health("running", &None, Some("https://demo.trycloudflare.com"));
+        assert_eq!(state, "running");
+        assert_eq!(detail, None);
+    }
+
+    #[test]
+    fn tunnel_running_without_url_is_unhealthy_without_fake_port() {
+        let (state, detail) = tunnel_health("running", &None, None);
+        assert_eq!(state, "unhealthy");
+        let detail = detail.expect("unhealthy tunnel needs a reason");
+        assert!(
+            !detail.contains("127.0.0.1"),
+            "tunnel has no loopback port; detail must not invent one: {detail}"
+        );
+    }
+
+    #[test]
+    fn tunnel_starting_with_url_surfaces_url() {
+        let (state, detail) =
+            tunnel_health("starting", &None, Some("https://demo.trycloudflare.com"));
+        assert_eq!(state, "starting");
+        assert_eq!(detail.as_deref(), Some("https://demo.trycloudflare.com"));
+    }
+
+    #[test]
+    fn tunnel_failed_and_stopped_pass_through_with_detail() {
+        let failed_detail = Some("exit code Some(1)".to_string());
+        let (state, detail) = tunnel_health("failed", &failed_detail, None);
+        assert_eq!(state, "failed");
+        assert_eq!(detail, failed_detail);
+
+        let (state, detail) = tunnel_health("stopped", &None, None);
+        assert_eq!(state, "stopped");
+        assert_eq!(detail, None);
+    }
+}

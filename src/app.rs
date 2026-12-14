@@ -98,14 +98,17 @@ pub struct SpanApp {
 }
 
 impl SpanApp {
+    /// `config_override` lets the CLI hand in a configuration it already
+    /// resolved (for example `span ui --config /path/config.toml`); without it
+    /// the GUI loads the default configuration itself.
     pub fn new(
         instance: Option<SingleInstance>,
-        custom_config_path: Option<PathBuf>,
+        config_override: Option<AppConfig>,
     ) -> Result<Self, String> {
-        let mut config = AppConfig::load_or_default();
-        if let Some(p) = custom_config_path {
-            config.config_path = p;
-        }
+        let config = match config_override {
+            Some(config) => config,
+            None => AppConfig::load_or_default(),
+        };
         let icon_bitmap = Bitmap::from_png(embedded_icon_png())
             .map_err(|e| format!("decode embedded icon: {e}"))?;
 

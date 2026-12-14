@@ -86,6 +86,10 @@ pub struct StackSnapshot {
     pub tunnel_url: Option<String>,
     pub endpoints: Vec<String>,
     pub logs: Vec<LogEntry>,
+    /// Monotonic sequence number of the newest log entry. Consumers that append
+    /// logs to a file use this to detect new entries even when the in-memory
+    /// ring buffer is full and its length stops growing.
+    pub log_seq: u64,
 }
 
 struct StackInner {
@@ -104,6 +108,7 @@ struct StackInner {
     internal_key_path: PathBuf,
     wsl_staged_key_path: Option<String>,
     logs: VecDeque<LogEntry>,
+    log_seq: u64,
 }
 
 pub struct StackController {
@@ -145,6 +150,7 @@ impl StackController {
                 internal_key_path: key_path,
                 wsl_staged_key_path: None,
                 logs: VecDeque::with_capacity(MAX_LOGS),
+                log_seq: 0,
             })),
             runtime: Arc::new(runtime),
             oauth_store: Arc::new(Mutex::new(store)),
@@ -175,6 +181,7 @@ impl StackController {
             tunnel_url: guard.tunnel_url.clone(),
             endpoints,
             logs: guard.logs.iter().cloned().collect(),
+            log_seq: guard.log_seq,
         }
     }
 
@@ -811,6 +818,7 @@ fn append_log(inner: &Arc<Mutex<StackInner>>, service: ServiceId, is_err: bool, 
     if g.logs.len() >= MAX_LOGS {
         g.logs.pop_front();
     }
+    g.log_seq += 1;
     g.logs.push_back(LogEntry {
         timestamp: format_local_hms(),
         service,
@@ -894,6 +902,7 @@ mod tests {
                 internal_key_path: dir.join("k"),
                 wsl_staged_key_path: Some("/tmp/test-wsl.key".into()),
                 logs: VecDeque::new(),
+                log_seq: 0,
             })),
             runtime: Arc::new(runtime),
             oauth_store: Arc::new(Mutex::new(store)),

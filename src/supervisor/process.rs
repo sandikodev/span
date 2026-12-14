@@ -353,8 +353,11 @@ mod tests {
         }
         let cpid = child_pid.expect("child pid should be recorded");
         proc.stop();
-        thread::sleep(Duration::from_millis(100));
-        let alive = unsafe { libc::kill(cpid, 0) } == 0;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && crate::state::pid_alive(cpid as u32) {
+            thread::sleep(Duration::from_millis(25));
+        }
+        let alive = crate::state::pid_alive(cpid as u32);
         let _ = std::fs::remove_file(&pid_file);
         assert!(!alive, "descendant sleep process {cpid} survived stop()");
     }

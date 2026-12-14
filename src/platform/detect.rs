@@ -293,9 +293,15 @@ pub fn wsl_shell_path_prefix() -> &'static str {
     "export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | sort -V | tail -n1)/bin:/usr/local/bin:$PATH\""
 }
 
-pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
+/// Resolve a binary on the selected target and return the path it resolves to.
+///
+/// Uses the same PATH prefix as the supervisor's shell invocations so detection
+/// matches what Span will actually launch (`~/.bun/bin`, `~/.local/bin`, nvm,
+/// fnm, Homebrew, and the inherited `PATH`).
+pub fn resolve_binary_in_target(target: &ResolvedTarget, bin: &str) -> Option<String> {
     let quoted_bin = crate::platform::preflight::shell_quote(bin);
-    match target {
+    let script = format!("{}; command -v {quoted_bin}", wsl_shell_path_prefix());
+    let output = match target {
         ResolvedTarget::WindowsNative => {
             let mut cmd = Command::new("where.exe");
             cmd.arg(bin);
@@ -304,24 +310,10 @@ pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000);
             }
-            cmd.output().map(|o| o.status.success()).unwrap_or(false)
+            cmd.output()
         }
-        ResolvedTarget::UnixNative => {
-            let script = format!(
-                "{}; command -v {quoted_bin} >/dev/null 2>&1",
-                wsl_shell_path_prefix()
-            );
-            Command::new("bash")
-                .args(["-lc", &script])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        }
+        ResolvedTarget::UnixNative => Command::new("bash").args(["-lc", &script]).output(),
         ResolvedTarget::Wsl { distro, .. } => {
-            let script = format!(
-                "{}; command -v {quoted_bin} >/dev/null 2>&1",
-                wsl_shell_path_prefix()
-            );
             let mut cmd = Command::new("wsl.exe");
             cmd.args(["-d", distro, "--", "bash", "-lc", &script]);
             #[cfg(windows)]
@@ -329,9 +321,23 @@ pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000);
             }
-            cmd.output().map(|o| o.status.success()).unwrap_or(false)
+            cmd.output()
         }
+    };
+
+    let output = output.ok()?;
+    if !output.status.success() {
+        return None;
     }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToString::to_string)
+}
+
+pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
+    resolve_binary_in_target(target, bin).is_some()
 }
 
 pub fn windows_path_to_wsl(path: &Path) -> String {

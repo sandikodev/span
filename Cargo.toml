@@ -10,9 +10,17 @@ repository = "https://github.com/sandikodev/span"
 keywords = ["mcp", "span", "supergateway", "oauth2", "cloudflared"]
 categories = ["gui", "command-line-utilities", "development-tools"]
 
+[features]
+default = ["gui"]
+# The desktop control center. Disable it to build a headless, CLI-only binary
+# that needs no X11/Wayland/dbus development headers:
+#   cargo build --no-default-features
+gui = ["dep:cpui", "dep:cpui-desktop"]
+
 [dependencies]
-cpui = { git = "https://github.com/DEEIX-AI/cpui" }
-cpui-desktop = { git = "https://github.com/DEEIX-AI/cpui" }
+clap = { version = "4", features = ["derive", "wrap_help"] }
+cpui = { git = "https://github.com/DEEIX-AI/cpui", optional = true }
+cpui-desktop = { git = "https://github.com/DEEIX-AI/cpui", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
@@ -27,6 +35,10 @@ base64 = "0.22"
 urlencoding = "2"
 dirs = "6"
 
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -34,10 +46,22 @@ libc = "0.2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
+
+[[bin]]
+name = "span"
+path = "src/main.rs"
+
+# GUI-subsystem sibling: `span ui` starts it on Windows so no console window
+# appears; it is not needed on Unix, where `span ui` runs the GUI in-process.
+[[bin]]
+name = "span-gui"
+path = "src/bin/span-gui.rs"
+required-features = ["gui"]
 
 [profile.dev]
 debug = "line-tables-only"
@@ -52,3 +76,41 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Linux packaging: `cargo deb` (cargo-deb) reads this table. CI runs it on the
+# native Linux runner; scripts/verify.sh package runs it in the verify image.
+[package.metadata.deb]
+name = "span"
+maintainer = "sandikodev <androxoss@hotmail.com>"
+copyright = "2026, sandikodev"
+license-file = ["LICENSE", "0"]
+section = "utils"
+priority = "optional"
+# $auto lets dpkg-shlibdeps derive the real shared-library dependencies of the
+# GUI binary (xkbcommon, wayland, dbus, X11) instead of hardcoding a list that
+# drifts. supergateway and cloudflared are detected and diagnosed by
+# `span doctor`; they are target runtimes, not hard package dependencies.
+depends = "$auto"
+recommends = "nodejs | bun"
+extended-description = """\
+Span is a local-first native bridge that connects MCP servers and AI clients \
+through supergateway, a built-in OAuth 2.1 proxy, and a Cloudflare quick tunnel, \
+all supervised as one process tree.
+
+The `span` binary is a complete CLI that works over SSH and on headless hosts: \
+`span doctor` checks the target environment, `span start/stop/restart` supervise \
+the stack, `span status --json` and `span logs --follow` expose machine-readable \
+state, and `span ui` opens the desktop control center. The desktop control \
+center is also available as `span-gui` for menu launchers.
+
+Span does not bundle Node.js/Bun, supergateway, or cloudflared; install them \
+with your package manager or the upstream installers and run `span doctor`.
+"""
+assets = [
+    ["target/release/span", "usr/bin/", "755"],
+    ["target/release/span-gui", "usr/bin/", "755"],
+    ["packaging/io.github.sandikodev.span.desktop", "usr/share/applications/", "644"],
+    ["assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/io.github.sandikodev.span.png", "644"],
+    { source = "README.md", dest = "usr/share/doc/span/README.md", mode = "644" },
+    { source = "CHANGELOG.md", dest = "usr/share/doc/span/CHANGELOG.md", mode = "644" },
+]

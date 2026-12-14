@@ -33,6 +33,14 @@ test:
 check: lint test
     @if command -v cargo-xwin >/dev/null 2>&1; then cargo xwin clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings; fi
 
+# Full verification matrix inside the pinned container (host has no toolchain)
+verify:
+    ./scripts/verify.sh all
+
+# Build the headless CLI-only binary (no X11/Wayland/dbus required)
+headless:
+    cargo build --release --no-default-features
+
 # Build portable Linux + Windows release binaries in dist/
 release:
     ./scripts/build-release.sh

@@ -72,6 +72,21 @@ pub fn default_config_toml_path() -> PathBuf {
     default_app_dir().join("config.toml")
 }
 
+/// Runtime state written by the supervisor (PID, service state, tunnel URL).
+pub fn state_dir() -> PathBuf {
+    default_app_dir().join("state")
+}
+
+/// Supervisor and service logs.
+pub fn logs_dir() -> PathBuf {
+    default_app_dir().join("logs")
+}
+
+/// Named profiles (future: one per device or use case).
+pub fn profiles_dir() -> PathBuf {
+    default_app_dir().join("profiles")
+}
+
 impl AppConfig {
     pub fn load_or_default() -> Self {
         let path = default_config_toml_path();
