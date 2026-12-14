@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 #[cfg(feature = "gui")]
 pub fn run(config_path: Option<PathBuf>, minimized: bool) -> Result<(), String> {
+    crate::platform::runtime::ensure_managed_path();
     use crate::app::{APP_ID, SpanApp, main_window_options};
     use crate::config::AppConfig;
     use cpui::Bitmap;

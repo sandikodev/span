@@ -174,6 +174,13 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
 - [ ] Next: Ep7 (DCR no-evict-on-unauthenticated-register + bounds,
   passcode throttle/backoff + CSRF/code map caps + passcode floor).
 
+## Episode 7 — DependencyProvider + span setup (DONE, reward +2 ceiling)
+- [x] runtime.rs: detect (system/user-local/managed), managed install
+  (cloudflared pinned+digest, Node SHASUMS-verified, supergateway npm
+  prefix), ensure_managed_path at cli/gui entry. `span setup
+  [--install-missing] [--json]`. Gate 98 passed.
+- [ ] Live clean-machine download test (release dry-run); GUI install button.
+
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)

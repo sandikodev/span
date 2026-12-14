@@ -1,5 +1,6 @@
 pub mod detect;
 pub mod preflight;
+pub mod runtime;
 
 pub use detect::{
     EnvironmentScan, ResolvedTarget, check_loopback_port_free, check_tcp_reachable,

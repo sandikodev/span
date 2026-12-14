@@ -95,6 +95,13 @@ pub enum Command {
         #[arg(short, long)]
         follow: bool,
     },
+    /// Detect required components (Node/Bun, supergateway, cloudflared)
+    /// and optionally download missing ones (managed, checksum-verified)
+    Setup {
+        /// Download and install any missing components
+        #[arg(long)]
+        install_missing: bool,
+    },
     /// Inspect or initialize Span configuration
     Config {
         #[command(subcommand)]
@@ -128,6 +135,7 @@ impl Cli {
             Some(Command::Restart { .. }) => "restart",
             Some(Command::Logs { .. }) => "logs",
             Some(Command::Config { .. }) => "config",
+            Some(Command::Setup { .. }) => "setup",
             Some(Command::Ui { .. }) => "ui",
             Some(Command::Supervise) => "supervise",
         }
@@ -180,6 +188,7 @@ impl CliError {
 
 /// CLI entry point, called from `main`.
 pub fn run() -> ExitCode {
+    crate::platform::runtime::ensure_managed_path();
     let cli = Cli::parse();
     match dispatch(&cli) {
         Ok(code) => ExitCode::from(code),
@@ -205,6 +214,7 @@ fn dispatch(cli: &Cli) -> Result<u8, CliError> {
         Some(Command::Stop { force }) => lifecycle::stop(cli, *force),
         Some(Command::Restart { force }) => lifecycle::restart(cli, *force),
         Some(Command::Logs { lines, follow }) => lifecycle::logs(cli, *lines, *follow),
+        Some(Command::Setup { install_missing }) => inspect::setup(cli, *install_missing),
         Some(Command::Config { action }) => match action {
             ConfigAction::Init => inspect::config_init(cli),
         },
