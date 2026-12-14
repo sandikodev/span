@@ -576,7 +576,7 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
         let now = now_secs();
         let near_deadline = summary
             .nearest_deadline
-            .is_some_and(|deadline| deadline < now + 30 * 24 * 60 * 60);
+            .is_some_and(|deadline| deadline < now.saturating_add(30 * 24 * 60 * 60));
         let status = if summary.legacy_count > 0 || near_deadline {
             CheckStatus::Warning
         } else {

@@ -335,7 +335,7 @@ impl OAuthStore {
             ));
         }
         if let Some(stored) = self.refresh_tokens.get_mut(refresh_token) {
-            stored.expires_at = (now + REFRESH_TTL_SECS).min(deadline);
+            stored.expires_at = (now.saturating_add(REFRESH_TTL_SECS)).min(deadline);
             stored.issued_at = effective;
         }
         let access = random_token(32);
@@ -344,7 +344,7 @@ impl OAuthStore {
             TokenRecord {
                 client_id: client_id.to_string(),
                 scope: record.scope.clone(),
-                expires_at: now + ACCESS_TTL_SECS,
+                expires_at: now.saturating_add(ACCESS_TTL_SECS).min(deadline),
                 issued_at: now,
             },
         );
@@ -622,6 +622,37 @@ mod tests {
         assert!(validate_redirect_uri("https://example.com/cb\r\nX-Inject: 1").is_err());
         assert!(validate_redirect_uri("javascript:alert(1)").is_err());
         assert!(validate_redirect_uri("http://evil.example.com/cb").is_err());
+    }
+
+    #[test]
+    fn test_refresh_access_token_clamped_to_absolute_deadline() {
+        let (dir, _store, client, _access, refresh) = store_with_refresh_token("access-clamp");
+        let max_age = 6 * REFRESH_TTL_SECS;
+        let now = now_secs();
+        let issued = now - max_age + 3600;
+        reseed_refresh_record(&dir, &refresh, |rec| {
+            rec["issued_at"] = issued.into();
+            rec["expires_at"] = (now + 86_400).into();
+        });
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+
+        let (new_access, returned, _exp, _scope) = store
+            .exchange_refresh(&client.client_id, None, &refresh)
+            .expect("refresh one hour before the absolute deadline must succeed");
+        assert_eq!(returned, refresh);
+        let record = store
+            .access_tokens
+            .get(&new_access)
+            .expect("new access token must be stored");
+        let deadline = issued + max_age;
+        assert!(
+            record.expires_at <= deadline + 5 && record.expires_at > deadline - 5,
+            "access expiry {} must clamp to absolute deadline {} (not now+24h {})",
+            record.expires_at,
+            deadline,
+            now + ACCESS_TTL_SECS
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

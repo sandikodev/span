@@ -881,8 +881,11 @@ fn generate_hex_key() -> String {
 /// consumers of the file — e.g. a local MCP client configured with
 /// the key — valid across restarts.
 fn load_or_create_internal_key(path: &Path) -> Result<String, String> {
-    // Bounded read: a key file is one hex line; never slurp an
-    // unbounded file into memory at startup.
+    // Hardened loader (Ep4, from Ep2b/Ep2c audits): reject symlinks
+    // (never follow or chmod through a link), require a regular file,
+    // read through the opened handle with a hard byte bound, reject
+    // non-UTF-8 / interior whitespace or control characters, and
+    // self-heal loose permissions via fchmod on the handle.
     const MAX_KEY_FILE_BYTES: u64 = 4096;
     let generate = |path: &Path| -> Result<String, String> {
         let fresh = generate_hex_key();
@@ -890,31 +893,80 @@ fn load_or_create_internal_key(path: &Path) -> Result<String, String> {
             .map_err(|e| format!("write internal key {}: {e}", path.display()))?;
         Ok(fresh)
     };
-    match fs::metadata(path) {
-        Ok(meta) if meta.len() > MAX_KEY_FILE_BYTES => Err(format!(
-            "internal key file {} is {} bytes (limit {MAX_KEY_FILE_BYTES})",
-            path.display(),
-            meta.len()
-        )),
-        Ok(_) => match fs::read_to_string(path) {
-            Ok(existing) if !existing.trim().is_empty() => {
-                // Self-heal permissions: a hand-seeded loose file must
-                // not stay world-readable now that the key persists.
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                        .map_err(|e| format!("chmod internal key {}: {e}", path.display()))?;
-                }
-                Ok(existing.trim().to_string())
-            }
-            Ok(_) => generate(path), // blank file
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => generate(path),
-            Err(e) => Err(format!("read internal key {}: {e}", path.display())),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => generate(path),
-        Err(e) => Err(format!("stat internal key {}: {e}", path.display())),
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return generate(path),
+        Err(e) => return Err(format!("stat internal key {}: {e}", path.display())),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "internal key {} is a symlink; refusing to follow it",
+            path.display()
+        ));
     }
+    if !meta.is_file() {
+        return Err(format!(
+            "internal key {} is not a regular file",
+            path.display()
+        ));
+    }
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("open internal key {}: {e}", path.display()))?;
+    let handle_meta = file
+        .metadata()
+        .map_err(|e| format!("stat internal key {}: {e}", path.display()))?;
+    if !handle_meta.is_file() {
+        return Err(format!(
+            "internal key {} is not a regular file",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    {
+        use std::io::Read as _;
+        file.by_ref()
+            .take(MAX_KEY_FILE_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("read internal key {}: {e}", path.display()))?;
+    }
+    if buf.len() as u64 > MAX_KEY_FILE_BYTES {
+        return Err(format!(
+            "internal key file {} exceeds {} bytes limit",
+            path.display(),
+            MAX_KEY_FILE_BYTES
+        ));
+    }
+    let existing = String::from_utf8(buf)
+        .map_err(|e| format!("internal key {} is not valid UTF-8: {e}", path.display()))?;
+    let trimmed = existing.trim();
+    if trimmed.is_empty() {
+        return generate(path);
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!(
+            "internal key {} contains whitespace or control characters",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if handle_meta.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("chmod internal key {}: {e}", path.display()))?;
+            let after = file
+                .metadata()
+                .map_err(|e| format!("stat internal key {}: {e}", path.display()))?;
+            if after.permissions().mode() & 0o777 != 0o600 {
+                return Err(format!(
+                    "internal key {} permissions {:o} could not be tightened to 0600",
+                    path.display(),
+                    after.permissions().mode() & 0o777
+                ));
+            }
+        }
+    }
+    Ok(trimmed.to_string())
 }
 
 #[cfg(test)]
@@ -1064,6 +1116,95 @@ mod tests {
         assert!(
             path.is_dir(),
             "error path must not overwrite/rotate anything"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_symlink_is_rejected_without_touching_target() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-key-symlink-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target-key");
+        std::fs::write(&target, "seeded-key-value\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let path = dir.join(".internal-api-key");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(&path, "seeded-key-value\n").unwrap();
+
+        assert!(
+            load_or_create_internal_key(&path).is_err(),
+            "symlinked key file must be rejected, never followed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "seeded-key-value\n",
+            "symlink target content must be untouched"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o644, "symlink target permissions must be untouched");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_dangling_symlink_is_rejected_not_generated() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-key-dangle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".internal-api-key");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("does-not-exist"), &path).unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(&path, "seeded-key-value\n").unwrap();
+
+        assert!(
+            load_or_create_internal_key(&path).is_err(),
+            "dangling symlink must fail closed, not trigger generation"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_non_utf8_is_rejected_without_rotation() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-key-utf8-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".internal-api-key");
+        std::fs::write(&path, [0xff_u8, 0xfe, 0x41]).unwrap();
+
+        assert!(load_or_create_internal_key(&path).is_err());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            vec![0xff_u8, 0xfe, 0x41],
+            "invalid key file must be left byte-identical"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_interior_whitespace_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-key-ws-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".internal-api-key");
+        std::fs::write(&path, "seeded key with spaces\n").unwrap();
+
+        assert!(
+            load_or_create_internal_key(&path).is_err(),
+            "interior whitespace/control chars in key must be rejected"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

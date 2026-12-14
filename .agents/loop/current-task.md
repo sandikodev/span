@@ -129,6 +129,17 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   L540-581 (RED on base); `test_refresh_expired_still_rejected` L583-598 and
   `test_refresh_unknown_still_rejected` L600-610 (characterization, green on base).
 
+## Episode 4 — Key-load + access-clamp hardening (DONE, reward +2 ceiling)
+- [x] Ep3c: access expiry clamped to absolute deadline; saturating_add
+  in store clamp/access + inspect doctor window.
+- [x] Ep2c-core: symlink reject (incl dangling), handle bounded read
+  take(4097)+is_file, non-UTF8/interior-ws reject, conditional fchmod
+  + re-stat verify. 5 tests red->green; orchestrator gate 77 passed.
+- [ ] Ep4 audit dispatched `ses_d8b9b5ed1ffeMNcNq2gENTbJO5`.
+- Deep sweep (2026-12-14, 4 mediums) -> Ep6 queue: DCR eviction abuse,
+  passcode throttle + CSRF/code map caps + weak-passcode floor,
+  write_secret_file atomic 0600-at-create + oauth-state corrupt-loud.
+
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)
