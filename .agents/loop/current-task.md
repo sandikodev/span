@@ -40,9 +40,24 @@
 - [ ] PROCESS from Ep3: commit frozen tests as their own first commit
   (sha256 freeze broke under cargo fmt reflow in Ep2b).
 
+## Episode 3 — IN FLIGHT (multi-agent dispatch, 2026-12-14)
+Orchestrator = main session. Dispatched in parallel (non-overlapping scopes):
+- span-cartographer `ses_d8bbeb22dffenbA7oXmBpMX4hE` — Ep3 evidence packet (read-only)
+- span-test-engineer `ses_d8bbeb224ffeJRrEvZ7tuPwi7m` — freeze tests in src/oauth/store.rs ONLY (red on base expected for expiry test)
+- span-security-auditor `ses_d8bbeb20affeq1Ojf1ffcS3ixi` — re-audit Ep2b commit c306026 (read-only)
+- agy lane `sh_274414df9001NF3IZS4ClAocRh` — FAILED fast: --effort unsupported for Claude Opus 5.5 (High) (effort is baked into claude-opus-5-5-high variant IDs; --effort is Gemini-family only)
+- agy lane RETRY `sh_274418a17001H1Lkjs2QFuns0e` — FAILED 429: Claude/GPT 5h quota exhausted (resets ~1h)
+- agy lane RETRY2 `sh_27441ca03001ET0KebHoyp7gxs` — FAILED: plan-mode headless auto-denied shell permission (git show), no output
+- agy lane RETRY3 `sh_2744229fc001wgDd1XAbHfGmXI` — diff embedded in prompt (zero shell needed), `--model gemini-4-neon-high --mode plan` → /tmp/opencode/agy-ep2b-audit.txt
+Next on freeze commit: orchestrator commits frozen tests alone, then dispatches span-repair.
+
 ## Episode 3 — Refresh-token persistent linking
 - Defect: `exchange_refresh` never extends refresh expiry.
 - Scope: `src/oauth/store.rs` + tests.
+- Frozen tests (Ep3 freeze, in `src/oauth/store.rs` `#[cfg(test)] mod tests`):
+  helper `store_with_refresh_token` L446-481; `test_refresh_extends_expiry`
+  L540-581 (RED on base); `test_refresh_expired_still_rejected` L583-598 and
+  `test_refresh_unknown_still_rejected` L600-610 (characterization, green on base).
 
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)

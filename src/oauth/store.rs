@@ -443,6 +443,43 @@ pub fn safe_eq(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
+    // Full code-exchange fixture: returns (dir, store, client, access, refresh).
+    // `unique` keeps temp dirs apart so tests can run in parallel.
+    fn store_with_refresh_token(unique: &str) -> (PathBuf, OAuthStore, OAuthClient, String, String) {
+        let dir = std::env::temp_dir().join(format!(
+            "sg-tray-oauth-store-refresh-{unique}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        let client = store
+            .register_client(
+                "test".into(),
+                vec!["https://example.com/cb".into()],
+                vec!["authorization_code".into()],
+                vec!["code".into()],
+                "none".into(),
+            )
+            .unwrap();
+        let verifier = "verifier-secret-value-1234567890";
+        let code = store.issue_code(
+            client.client_id.clone(),
+            "https://example.com/cb".into(),
+            "mcp:tools".into(),
+            pkce_s256(verifier),
+        );
+        let (access, refresh, _, _) = store
+            .exchange_code(
+                &client.client_id,
+                None,
+                &code,
+                "https://example.com/cb",
+                verifier,
+            )
+            .unwrap();
+        (dir, store, client, access, refresh)
+    }
+
     #[test]
     fn test_regenerate_passcode_revokes_all_active_tokens() {
         let dir = std::env::temp_dir().join(format!("sg-tray-oauth-store-{}", std::process::id()));
@@ -498,5 +535,77 @@ mod tests {
         assert!(validate_redirect_uri("https://example.com/cb\r\nX-Inject: 1").is_err());
         assert!(validate_redirect_uri("javascript:alert(1)").is_err());
         assert!(validate_redirect_uri("http://evil.example.com/cb").is_err());
+    }
+
+    #[test]
+    fn test_refresh_extends_expiry() {
+        let (dir, mut store, client, access, refresh) =
+            store_with_refresh_token("extends-expiry");
+        // Backdate the stored refresh record to expire in 60s, as if this
+        // token had already been alive for almost its whole lifetime.
+        let backdated = now_secs() + 60;
+        store
+            .refresh_tokens
+            .get_mut(&refresh)
+            .unwrap()
+            .expires_at = backdated;
+
+        let before = now_secs();
+        let (new_access, new_refresh, expires_in, scope) = store
+            .exchange_refresh(&client.client_id, None, &refresh)
+            .unwrap();
+
+        // Persistent linking: same refresh token string, fresh access token
+        // carrying the record's scope.
+        assert_eq!(new_refresh, refresh);
+        assert_ne!(new_access, access);
+        assert!(store.validate_access_token(&new_access));
+        assert_eq!(expires_in, ACCESS_TTL_SECS);
+        assert_eq!(scope, "mcp:tools");
+
+        // Expiry extended to approximately now + REFRESH_TTL_SECS.
+        let stored_expiry = store.refresh_tokens.get(&refresh).unwrap().expires_at;
+        assert!(
+            stored_expiry > backdated,
+            "refresh expiry must be extended past backdated {backdated}, got {stored_expiry}"
+        );
+        assert!(
+            stored_expiry >= before + REFRESH_TTL_SECS - 5,
+            "refresh expiry {stored_expiry} must be >= now+REFRESH_TTL_SECS (minus tolerance)"
+        );
+        assert!(
+            stored_expiry <= now_secs() + REFRESH_TTL_SECS + 5,
+            "refresh expiry {stored_expiry} must be <= now+REFRESH_TTL_SECS (plus tolerance)"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_refresh_expired_still_rejected() {
+        let (dir, mut store, client, _access, refresh) =
+            store_with_refresh_token("expired-still-rejected");
+        store
+            .refresh_tokens
+            .get_mut(&refresh)
+            .unwrap()
+            .expires_at = now_secs() - 1;
+        assert!(
+            store
+                .exchange_refresh(&client.client_id, None, &refresh)
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_refresh_unknown_still_rejected() {
+        let (dir, mut store, client, _access, _refresh) =
+            store_with_refresh_token("unknown-still-rejected");
+        assert!(
+            store
+                .exchange_refresh(&client.client_id, None, "garbage-token-not-issued")
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
