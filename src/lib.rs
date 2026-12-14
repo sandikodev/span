@@ -1,7 +1,6 @@
 pub mod cli;
 pub mod config;
 pub mod gui;
-pub mod oauth;
 pub mod output;
 pub mod platform;
 pub mod state;

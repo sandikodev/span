@@ -68,7 +68,7 @@ fn status_json_is_structured_when_nothing_runs() {
     assert_eq!(value["data"]["running"], false);
     assert!(value["data"]["reason"].is_string());
     let services = value["data"]["services"].as_array().unwrap();
-    assert_eq!(services.len(), 3);
+    assert_eq!(services.len(), 2);
     assert!(
         services
             .iter()
@@ -81,7 +81,11 @@ fn status_honours_custom_config_file() {
     let dir = std::env::temp_dir().join(format!("span-cli-config-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.toml");
-    std::fs::write(&config, "supergateway_port = 18123\noauth_port = 18124\n").unwrap();
+    std::fs::write(
+        &config,
+        "supergateway_port = 18123\ntunnel_provider = \"cloudflared\"\n",
+    )
+    .unwrap();
 
     let output = span()
         .args(["status", "--json", "--config"])
@@ -93,7 +97,8 @@ fn status_honours_custom_config_file() {
     assert!(output.status.success());
     let value = parse_json(&output.stdout);
     assert_eq!(value["data"]["services"][0]["port"], 18123);
-    assert_eq!(value["data"]["services"][1]["port"], 18124);
+    assert_eq!(value["data"]["services"][1]["id"], "tunnel");
+    assert_eq!(value["data"]["services"].as_array().unwrap().len(), 2);
 }
 
 #[test]

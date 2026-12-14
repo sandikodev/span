@@ -55,7 +55,14 @@ fn config_init_creates_default_config_exactly_once() {
         content.contains("supergateway_port = 8000"),
         "got: {content}"
     );
-    assert!(content.contains("oauth_port = 8002"), "got: {content}");
+    assert!(
+        content.contains("tunnel_provider = \"cloudflared\""),
+        "got: {content}"
+    );
+    assert!(
+        !content.contains("oauth_port"),
+        "legacy oauth keys must not be written: {content}"
+    );
 
     // Second run must not clobber an existing file.
     std::fs::write(&path, "# operator marker\n").unwrap();

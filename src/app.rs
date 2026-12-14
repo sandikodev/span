@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, OAuthMode, TargetPreference, starter_servers_json};
+use crate::config::{AppConfig, TargetPreference, starter_servers_json};
 use crate::embedded_icon_png;
 use crate::platform::preflight::shell_quote;
 use crate::platform::{
@@ -17,8 +17,6 @@ pub const APP_ID: &str = "io.github.sandikodev.span";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppTab {
     Overview,
-    Setup,
-    Preflight,
     Logs,
 }
 
@@ -26,15 +24,7 @@ enum AppTab {
 enum LogFilter {
     All,
     Supergateway,
-    OAuth,
     Tunnel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UiOAuthChoice {
-    BuiltIn,
-    External,
-    Disabled,
 }
 
 #[derive(Debug, Clone)]
@@ -53,9 +43,6 @@ struct SharedBg {
     async_toast: Option<ToastNotice>,
     starting_all: bool,
     busy_service: Option<ServiceId>,
-    install_busy: bool,
-    install_lines: Vec<String>,
-    install_result: Option<Result<Vec<String>, String>>,
 }
 
 pub struct SpanApp {
@@ -70,14 +57,10 @@ pub struct SpanApp {
     config: AppConfig,
     config_path_input: String,
     sg_port_input: String,
-    oauth_port_input: String,
-    ext_oauth_cmd_input: String,
-    ext_passcode_file_input: String,
 
     scan: EnvironmentScan,
     /// Index 0 = Auto (follows scan.recommended), 1.. = explicit available_targets[idx - 1]
     selected_target_idx: usize,
-    oauth_choice: UiOAuthChoice,
     preflight: Option<PreflightReport>,
     preflight_busy: bool,
     preflight_stale: bool,
@@ -87,7 +70,6 @@ pub struct SpanApp {
 
     stack: Arc<StackController>,
     snapshot: StackSnapshot,
-    passcode_buf: String,
     last_error: Option<String>,
     pending_toast: Option<ToastNotice>,
     pending_copy: Option<String>,
@@ -98,19 +80,6 @@ pub struct SpanApp {
     last_tray_signature: String,
 
     bg: Arc<Mutex<SharedBg>>,
-
-    // First-run onboarding wizard (shown only when neither a config
-    // nor a servers.json exists yet; reopenable from the Setup tab).
-    show_onboarding: bool,
-    onboarding_components: Vec<crate::platform::runtime::ComponentStatus>,
-    install_busy: bool,
-    install_lines: Vec<String>,
-}
-
-/// True when Span has never been configured on this machine: no
-/// config.toml and no servers.json at the configured path yet.
-fn needs_onboarding(config_toml_exists: bool, servers_exists: bool) -> bool {
-    !config_toml_exists && !servers_exists
 }
 
 impl SpanApp {
@@ -138,9 +107,6 @@ impl SpanApp {
             async_toast: None,
             starting_all: false,
             busy_service: None,
-            install_busy: false,
-            install_lines: Vec::new(),
-            install_result: None,
         }));
 
         let bg_wake = Arc::clone(&bg);
@@ -160,33 +126,7 @@ impl SpanApp {
             recommended: initial_target,
         };
 
-        let oauth_choice = match &config.oauth_mode {
-            OAuthMode::BuiltIn => UiOAuthChoice::BuiltIn,
-            OAuthMode::External { .. } => UiOAuthChoice::External,
-            OAuthMode::Disabled => UiOAuthChoice::Disabled,
-        };
-        let ext_oauth_cmd_input = match &config.oauth_mode {
-            OAuthMode::External { command } => command.clone(),
-            _ => String::new(),
-        };
-        let ext_passcode_file_input = config
-            .external_oauth_passcode_file
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-
         let snapshot = stack.snapshot();
-        let passcode_buf = stack.passcode(&config).unwrap_or_default();
-        let show_onboarding = needs_onboarding(
-            crate::config::default_config_toml_path().exists(),
-            config.config_path.exists(),
-        );
-        let onboarding_components = if show_onboarding {
-            crate::platform::runtime::detect_components()
-        } else {
-            Vec::new()
-        };
-
         let mut app = Self {
             instance,
             tray: None,
@@ -197,13 +137,9 @@ impl SpanApp {
             active_tab: AppTab::Overview,
             config_path_input: config.config_path.to_string_lossy().into_owned(),
             sg_port_input: config.supergateway_port.to_string(),
-            oauth_port_input: config.oauth_port.to_string(),
-            ext_oauth_cmd_input,
-            ext_passcode_file_input,
             config,
             scan,
             selected_target_idx: 0,
-            oauth_choice,
             preflight: None,
             preflight_busy: true,
             preflight_stale: true,
@@ -212,7 +148,6 @@ impl SpanApp {
             next_seq: 0,
             stack,
             snapshot,
-            passcode_buf,
             last_error: None,
             pending_toast: None,
             pending_copy: None,
@@ -221,10 +156,6 @@ impl SpanApp {
             last_log_count: 0,
             last_tray_signature: String::new(),
             bg,
-            show_onboarding,
-            onboarding_components,
-            install_busy: false,
-            install_lines: Vec::new(),
         };
 
         app.trigger_preflight(true);
@@ -261,30 +192,8 @@ impl SpanApp {
             .ok()
             .filter(|&p| p > 0)
             .ok_or_else(|| "Supergateway port must be a number between 1 and 65535.".to_string())?;
-        let oauth_port = self
-            .oauth_port_input
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|&p| p > 0)
-            .ok_or_else(|| "OAuth proxy port must be a number between 1 and 65535.".to_string())?;
-
         self.config.config_path = PathBuf::from(self.config_path_input.trim());
         self.config.supergateway_port = sg_port;
-        self.config.oauth_port = oauth_port;
-        self.config.oauth_mode = match self.oauth_choice {
-            UiOAuthChoice::BuiltIn => OAuthMode::BuiltIn,
-            UiOAuthChoice::External => OAuthMode::External {
-                command: self.ext_oauth_cmd_input.trim().to_string(),
-            },
-            UiOAuthChoice::Disabled => OAuthMode::Disabled,
-        };
-        let ext_pass = self.ext_passcode_file_input.trim();
-        self.config.external_oauth_passcode_file = if ext_pass.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(ext_pass))
-        };
         if !self.has_multiple_targets() || self.selected_target_idx == 0 {
             self.config.target = TargetPreference::Auto;
         } else {
@@ -293,7 +202,6 @@ impl SpanApp {
                 _ => TargetPreference::Native,
             };
         }
-        self.passcode_buf = self.stack.passcode(&self.config).unwrap_or_default();
         if save_to_disk {
             self.config.save()?;
         }
@@ -341,43 +249,6 @@ impl SpanApp {
                     g.preflight = Some(report);
                     g.preflight_busy = false;
                 }
-                g.waker.clone()
-            };
-            if let Some(w) = waker {
-                w.wake();
-            }
-        });
-    }
-
-    fn start_component_install(&mut self) {
-        if self.install_busy {
-            return;
-        }
-        self.install_busy = true;
-        self.install_lines.clear();
-        {
-            let mut g = self.bg.lock().unwrap();
-            g.install_busy = true;
-            g.install_lines.clear();
-            g.install_result = None;
-        }
-        let bg = Arc::clone(&self.bg);
-        thread::spawn(move || {
-            let progress_bg = Arc::clone(&bg);
-            let result = crate::platform::runtime::install_missing(|line| {
-                let waker = {
-                    let mut g = progress_bg.lock().unwrap();
-                    g.install_lines.push(line.to_string());
-                    g.waker.clone()
-                };
-                if let Some(w) = waker {
-                    w.wake();
-                }
-            });
-            let waker = {
-                let mut g = bg.lock().unwrap();
-                g.install_busy = false;
-                g.install_result = Some(result);
                 g.waker.clone()
             };
             if let Some(w) = waker {
@@ -563,17 +434,11 @@ impl SpanApp {
     }
 
     fn any_active(&self) -> bool {
-        self.snapshot.supergateway.is_active()
-            || self.snapshot.oauth_proxy.is_active()
-            || self.snapshot.tunnel.is_active()
+        self.snapshot.supergateway.is_active() || self.snapshot.tunnel.is_active()
     }
 
     fn overall_status(&self) -> (&'static str, Tone) {
-        let states = [
-            &self.snapshot.supergateway,
-            &self.snapshot.oauth_proxy,
-            &self.snapshot.tunnel,
-        ];
+        let states = [&self.snapshot.supergateway, &self.snapshot.tunnel];
         if states.iter().any(|s| matches!(s, ServiceState::Failed(_))) {
             return ("Degraded", Tone::Danger);
         }
@@ -650,7 +515,6 @@ impl SpanApp {
 
     fn build_tray_menu(&self) -> TrayMenu {
         let has_url = !self.snapshot.endpoints.is_empty();
-        let has_pass = self.stack.passcode(&self.config).is_some();
         let toggle_label = if self.any_active() {
             "Stop All"
         } else {
@@ -661,7 +525,6 @@ impl SpanApp {
             .item(TrayItem::new("toggle_all", toggle_label))
             .separator()
             .item(TrayItem::new("copy_url", "Copy MCP URL").disabled(!has_url))
-            .item(TrayItem::new("copy_pass", "Copy OAuth Passcode").disabled(!has_pass))
             .separator()
             .item(TrayItem::new("quit", "Quit"))
     }
@@ -672,10 +535,9 @@ impl SpanApp {
         };
         let (status_label, _) = self.overall_status();
         let sig = format!(
-            "{}:{}:{}:{}",
+            "{}:{}:{}",
             status_label,
             self.any_active(),
-            self.oauth_choice != UiOAuthChoice::Disabled,
             self.snapshot
                 .endpoints
                 .first()
@@ -696,7 +558,6 @@ impl SpanApp {
 
 impl App for SpanApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
-        let mut install_completed = false;
         {
             let mut g = self.bg.lock().unwrap();
             if g.waker.is_none() {
@@ -745,30 +606,8 @@ impl App for SpanApp {
             }
             self.starting_all = g.starting_all;
             self.busy_service = g.busy_service;
-            if !g.install_lines.is_empty() {
-                let lines = std::mem::take(&mut g.install_lines);
-                self.install_lines.extend(lines);
-            }
-            if let Some(result) = g.install_result.take() {
-                match result {
-                    Ok(names) => {
-                        self.pending_toast = Some(ToastNotice {
-                            text: format!("Installed: {}", names.join(", ")),
-                            tone: Tone::Success,
-                        });
-                        self.onboarding_components = crate::platform::runtime::detect_components();
-                        install_completed = true;
-                    }
-                    Err(err) => self.last_error = Some(err),
-                }
-            }
-            self.install_busy = g.install_busy;
             self.preflight_busy = g.preflight_busy || g.starting_all || g.busy_service.is_some();
         }
-        if install_completed {
-            self.trigger_preflight(true);
-        }
-
         if !app.windows().is_empty() {
             self.opening_window = false;
         }
@@ -850,17 +689,6 @@ impl App for SpanApp {
                         );
                     }
                 }
-                TrayEvent::Menu(id) if id == "copy_pass" => {
-                    if let Some(pass) = self.stack.passcode(&self.config) {
-                        copy_fallback_if_hidden(
-                            app,
-                            &pass,
-                            &mut self.pending_copy,
-                            &mut self.opening_window,
-                            &self.icon_bitmap,
-                        );
-                    }
-                }
                 TrayEvent::Clicked | TrayEvent::Menu(_) => {
                     self.opening_window = true;
                     app.open_window(Window::MAIN, main_window_options(self.icon_bitmap.clone()));
@@ -886,11 +714,6 @@ impl App for SpanApp {
 
         self.snapshot = self.stack.snapshot();
 
-        if self.show_onboarding {
-            self.render_onboarding(ui);
-            return;
-        }
-
         ui.column().fill().p(14).gap(10).children(|ui| {
             self.render_header(ui);
 
@@ -900,14 +723,6 @@ impl App for SpanApp {
                 self.last_error = None;
             }
 
-            let (_, warn_cnt, err_cnt) = self.preflight_issue_counts();
-            let preflight_label = if err_cnt > 0 {
-                format!("Preflight ({err_cnt}!)")
-            } else if warn_cnt > 0 {
-                format!("Preflight ({warn_cnt})")
-            } else {
-                "Preflight".to_string()
-            };
             let log_count = self.snapshot.logs.len();
             let logs_label = if log_count > 0 {
                 format!("Logs ({log_count})")
@@ -916,16 +731,12 @@ impl App for SpanApp {
             };
             let tab_items = [
                 (AppTab::Overview, "Overview".to_string()),
-                (AppTab::Setup, "Setup".to_string()),
-                (AppTab::Preflight, preflight_label),
                 (AppTab::Logs, logs_label),
             ];
             ui.tabs(&mut self.active_tab, &tab_items).line();
 
             match self.active_tab {
                 AppTab::Overview => self.render_overview_tab(ui),
-                AppTab::Setup => self.render_setup_tab(ui),
-                AppTab::Preflight => self.render_preflight_tab(ui),
                 AppTab::Logs => self.render_logs_tab(ui),
             }
         });
@@ -1003,7 +814,7 @@ impl SpanApp {
                 } else if self.preflight_has_errors() {
                     "Fix preflight errors (e.g. missing servers.json) before starting"
                 } else {
-                    "Start Supergateway, OAuth proxy, and Cloudflare Tunnel"
+                    "Start Supergateway and the tunnel"
                 };
                 if ui
                     .button("Start All")
@@ -1063,9 +874,6 @@ impl SpanApp {
                         ui.badge("Modified").warning();
                     }
                     ui.spacer();
-                    if ui.button("Checks").small().outline().clicked() {
-                        self.active_tab = AppTab::Preflight;
-                    }
                     if ui
                         .button("Re-check")
                         .icon(IconName::Refresh)
@@ -1107,9 +915,6 @@ impl SpanApp {
                     .text_sm()
                     .font_medium();
                 ui.spacer();
-                if ui.button("All Checks").small().outline().clicked() {
-                    self.active_tab = AppTab::Preflight;
-                }
                 if ui
                     .button("Re-check")
                     .icon(IconName::Refresh)
@@ -1159,15 +964,6 @@ impl SpanApp {
                         self.open_servers_file_dialog(ui);
                     }
                     ui.spacer();
-                    if ui
-                        .button("Setup")
-                        .icon(IconName::Settings)
-                        .small()
-                        .outline()
-                        .clicked()
-                    {
-                        self.active_tab = AppTab::Setup;
-                    }
                 });
             }
         });
@@ -1175,7 +971,6 @@ impl SpanApp {
 
     fn render_services_card(&mut self, ui: &mut Ui<'_>) {
         let sg_port = self.config.supergateway_port;
-        let oauth_port = self.config.oauth_port;
         let target = self.current_target();
         let preflight = (!self.preflight_stale)
             .then(|| self.preflight.clone())
@@ -1192,12 +987,6 @@ impl SpanApp {
                 )
             })
             .unwrap_or_else(|| format!(":{sg_port}"));
-
-        let oauth_note = match self.oauth_choice {
-            UiOAuthChoice::BuiltIn => format!(":{oauth_port} · Built-in"),
-            UiOAuthChoice::External => format!(":{oauth_port} · External"),
-            UiOAuthChoice::Disabled => "Disabled".to_string(),
-        };
 
         let tunnel_note = if preflight
             .as_ref()
@@ -1234,15 +1023,6 @@ impl SpanApp {
             );
             self.service_row(
                 ui,
-                ServiceId::OAuthProxy,
-                oauth_note,
-                self.snapshot.oauth_proxy.clone(),
-                self.oauth_choice == UiOAuthChoice::Disabled,
-                &target,
-                preflight.as_ref(),
-            );
-            self.service_row(
-                ui,
                 ServiceId::Tunnel,
                 tunnel_note,
                 self.snapshot.tunnel.clone(),
@@ -1271,9 +1051,9 @@ impl SpanApp {
                     .icon(IconName::Settings)
                     .small()
                     .outline()
-                    .tooltip(format!("Config: {full_cfg_path} (click to edit in Setup)"));
+                    .tooltip(format!("Config: {full_cfg_path} (click to open)"));
                 if cfg_btn.clicked() {
-                    self.active_tab = AppTab::Setup;
+                    self.open_config_path(false);
                 }
             });
 
@@ -1341,507 +1121,6 @@ impl SpanApp {
                     });
                 }
             }
-
-            if self.oauth_choice != UiOAuthChoice::Disabled {
-                ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    ui.text("Passcode:").text_sm().muted();
-                    ui.text_input(&mut self.passcode_buf)
-                        .read_only()
-                        .password()
-                        .revealable()
-                        .mono()
-                        .small()
-                        .w_fill();
-                    if ui
-                        .button("Copy")
-                        .icon(IconName::Copy)
-                        .small()
-                        .outline()
-                        .clicked()
-                    {
-                        ui.copy_text(&self.passcode_buf);
-                        self.push_toast("Copied OAuth passcode", Tone::Success);
-                    }
-                    if ui
-                        .button("Rotate")
-                        .icon(IconName::Refresh)
-                        .small()
-                        .outline()
-                        .tooltip("Generate a new passcode and revoke active tokens")
-                        .clicked()
-                    {
-                        match self.stack.regenerate_passcode(&self.config) {
-                            Ok(next) => {
-                                self.passcode_buf = next;
-                                self.push_toast(
-                                    "Passcode rotated; active tokens revoked",
-                                    Tone::Success,
-                                );
-                            }
-                            Err(e) => self.last_error = Some(e),
-                        }
-                    }
-                });
-            }
-        });
-    }
-
-    fn render_onboarding(&mut self, ui: &mut Ui<'_>) {
-        let components = self.onboarding_components.clone();
-        let all_found = !components.is_empty() && components.iter().all(|c| c.found);
-        ui.column().fill().p(18).gap(12).children(|ui| {
-            ui.text("Welcome to Span").font_semibold();
-            ui.text(
-                "Span connects ChatGPT, Gemini and Claude to MCP servers on this machine \
-                 through a secure tunnel. This wizard takes you from zero to connected — \
-                 nothing is installed system-wide, and downloads go to Span's own managed folder.",
-            )
-            .text_sm()
-            .muted();
-
-            ui.card().w_fill().p(12).gap(8).children(|ui| {
-                ui.text("Components on this machine").font_semibold();
-                for c in &components {
-                    let state = if c.found { "found" } else { "missing" };
-                    let detail = match (&c.version, &c.path) {
-                        (Some(v), Some(p)) => format!("{state} · {v} · {p}"),
-                        _ => format!("{state} · {}", c.source),
-                    };
-                    ui.text(format!("{} — {} [{}]", c.name, detail, c.source))
-                        .text_sm()
-                        .mono();
-                }
-                if matches!(self.current_target(), ResolvedTarget::Wsl { .. }) {
-                    ui.text(
-                        "Your target is a WSL distro: components must be installed \
-                         inside the distro, not on Windows. Managed download is \
-                         unavailable for WSL targets — see the Preflight tab.",
-                    )
-                    .text_sm()
-                    .muted();
-                } else if all_found {
-                    ui.text(
-                        "All components already present — nothing to download. \
-                         Found runtimes are used as-is; Span won't update or remove them.",
-                    )
-                    .text_sm()
-                    .muted();
-                } else if ui
-                    .button(if self.install_busy {
-                        "Installing…"
-                    } else {
-                        "Install missing components"
-                    })
-                    .primary()
-                    .clicked()
-                {
-                    self.start_component_install();
-                }
-                ui.text(
-                    "Downloads need internet plus curl and tar (usually preinstalled). \
-                     Managed installs land in Span's own folder; system installs are not changed.",
-                )
-                .text_sm()
-                .muted();
-                for line in self.install_lines.iter().rev().take(6).rev() {
-                    ui.text(line).text_sm().mono();
-                }
-            });
-
-            ui.card().w_fill().p(12).gap(8).children(|ui| {
-                ui.text("Tunnel").font_semibold();
-                ui.text(
-                    "Quick tunnel (default): no account needed. Its URL changes on every \
-                     start, so reconnect your AI client after each restart. Named tunnel: \
-                     stable URL via a free Cloudflare account — run `span tunnel login` \
-                     in a terminal when you want one.",
-                )
-                .text_sm()
-                .muted();
-                if self.config.tunnel_token_file.is_some() && self.config.tunnel_hostname.is_none()
-                {
-                    ui.text(
-                        "Named tunnel token configured but no hostname — set \
-                         tunnel_hostname in config.toml so Span can show your \
-                         stable URL to clients.",
-                    )
-                    .text_sm()
-                    .muted();
-                }
-            });
-
-            ui.text(format!(
-                "Starter config target: {} (written only if missing; demo folder only)",
-                self.config_path_input
-            ))
-            .text_sm()
-            .muted();
-            ui.row().w_fill().gap(8).children(|ui| {
-                if ui
-                    .button("Create starter configuration")
-                    .outline()
-                    .clicked()
-                {
-                    let starter_target = std::path::PathBuf::from(self.config_path_input.trim());
-                    if !self.config_path_input.trim().is_empty() && starter_target.exists() {
-                        self.pending_toast = Some(ToastNotice {
-                            text: "Starter config already exists — left untouched".into(),
-                            tone: Tone::Warning,
-                        });
-                    } else if matches!(self.current_target(), ResolvedTarget::Wsl { .. }) {
-                        self.create_starter_config();
-                    } else {
-                        match crate::config::AppConfig::write_starter_servers_if_missing(
-                            &starter_target,
-                        ) {
-                            Ok(true) => {
-                                self.pending_toast = Some(ToastNotice {
-                                    text: "Starter config created (demo folder only)".into(),
-                                    tone: Tone::Success,
-                                });
-                            }
-                            Ok(false) => {
-                                self.pending_toast = Some(ToastNotice {
-                                    text: "Starter config already exists — left untouched".into(),
-                                    tone: Tone::Warning,
-                                });
-                            }
-                            Err(e) => self.last_error = Some(e),
-                        }
-                    }
-                    let _ = crate::config::AppConfig::write_default_config_if_missing(
-                        &crate::config::default_config_toml_path(),
-                    );
-                    self.onboarding_components = crate::platform::runtime::detect_components();
-                }
-                if ui.button("Start Span").primary().clicked() {
-                    let (_, _, err_cnt) = self.preflight_issue_counts();
-                    if err_cnt > 0 {
-                        self.pending_toast = Some(ToastNotice {
-                            text: "Fix the Preflight errors first — see the Preflight tab".into(),
-                            tone: Tone::Warning,
-                        });
-                    } else {
-                        self.show_onboarding = false;
-                        self.start_all();
-                    }
-                }
-                if ui.button("Skip for now").outline().clicked() {
-                    self.show_onboarding = false;
-                }
-            });
-        });
-    }
-
-    fn render_setup_tab(&mut self, ui: &mut Ui<'_>) {
-        ui.scroll().fill().children(|ui| {
-            ui.column().w_fill().gap(10).children(|ui| {
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    if ui
-                        .button("Setup wizard")
-                        .small()
-                        .outline()
-                        .icon(IconName::Plus)
-                        .clicked()
-                    {
-                        self.onboarding_components = crate::platform::runtime::detect_components();
-                        self.show_onboarding = true;
-                    }
-                    ui.text("First-run onboarding: components, starter config, start")
-                        .text_sm()
-                        .muted();
-                });
-                // 1. Execution Target Card (no redundant Auto selector when only 1 target exists)
-                ui.card().w_fill().p(12).gap(8).children(|ui| {
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("Execution Target").font_semibold();
-                        ui.spacer();
-                        if ui
-                            .button("Re-scan")
-                            .icon(IconName::Refresh)
-                            .small()
-                            .outline()
-                            .clicked()
-                        {
-                            self.trigger_preflight(true);
-                        }
-                    });
-
-                    if self.has_multiple_targets() {
-                        let mut options =
-                            vec![(0usize, format!("Auto ({})", self.scan.recommended.label()))];
-                        for (i, t) in self.scan.available_targets.iter().enumerate() {
-                            options.push((i + 1, t.label()));
-                        }
-                        if ui
-                            .select(&mut self.selected_target_idx, &options)
-                            .small()
-                            .w_fill()
-                            .changed()
-                        {
-                            self.trigger_preflight(false);
-                        }
-                    } else {
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.badge(self.current_target().label()).primary();
-                            ui.text("Single local runtime detected").text_sm().muted();
-                        });
-                    }
-                    if matches!(self.current_target(), ResolvedTarget::Wsl { .. }) {
-                        ui.text(
-                            "WSL target: paths inside servers.json must exist inside the distro (e.g. /home/<user>/...), not Windows paths.",
-                        )
-                        .text_sm()
-                        .muted();
-                    }
-                });
-
-                // 2. Gateway Config Card (full-width path input + proper outlined buttons below)
-                let cfg_err = self.servers_json_missing_or_invalid();
-                ui.card().w_fill().p(12).gap(8).children(|ui| {
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("Gateway Config (servers.json)").font_semibold();
-                        if self.preflight_stale {
-                            ui.badge("Unapplied").warning();
-                        } else if cfg_err {
-                            ui.badge("Missing / Invalid").danger();
-                        } else if self.preflight.is_some() {
-                            ui.badge("Valid").success();
-                        }
-                    });
-
-                    if ui
-                        .text_input(&mut self.config_path_input)
-                        .placeholder("Path to servers.json")
-                        .small()
-                        .mono()
-                        .w_fill()
-                        .changed()
-                    {
-                        self.preflight_stale = true;
-                    }
-
-                    ui.row().w_fill().gap(6).items_center().children(|ui| {
-                        if ui
-                            .button("Browse...")
-                            .icon(IconName::FolderOpen)
-                            .small()
-                            .outline()
-                            .clicked()
-                        {
-                            self.open_servers_file_dialog(ui);
-                        }
-                        let starter_btn = ui.button("Create Starter").icon(IconName::Plus).small();
-                        let starter_btn = if cfg_err {
-                            starter_btn.primary()
-                        } else {
-                            starter_btn.outline()
-                        };
-                        if starter_btn
-                            .tooltip("Write a starter servers.json at the configured path")
-                            .clicked()
-                        {
-                            self.create_starter_config();
-                        }
-                        if ui
-                            .button("Open File")
-                            .icon(IconName::ExternalLink)
-                            .small()
-                            .outline()
-                            .disabled(cfg_err)
-                            .clicked()
-                        {
-                            self.open_config_path(false);
-                        }
-                        if ui
-                            .button("Folder")
-                            .icon(IconName::Folder)
-                            .small()
-                            .outline()
-                            .clicked()
-                        {
-                            self.open_config_path(true);
-                        }
-                        ui.spacer();
-                        if self.preflight_stale && ui.button("Apply").small().primary().clicked() {
-                            self.trigger_preflight(false);
-                        }
-                    });
-                });
-
-                // 3. Gateway & OAuth Settings Card
-                ui.card().w_fill().p(12).gap(8).children(|ui| {
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("Gateway & OAuth").font_semibold();
-                        ui.spacer();
-                        if ui
-                            .button("Apply & Re-check")
-                            .icon(IconName::Check)
-                            .small()
-                            .outline()
-                            .clicked()
-                        {
-                            self.trigger_preflight(false);
-                        }
-                    });
-
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("OAuth Mode:").text_sm().muted();
-                        let oauth_opts = [
-                            (UiOAuthChoice::BuiltIn, "OAuth 2.1 (Built-in)"),
-                            (UiOAuthChoice::External, "OAuth (External cmd)"),
-                            (UiOAuthChoice::Disabled, "No OAuth"),
-                        ];
-                        if ui
-                            .select(&mut self.oauth_choice, &oauth_opts)
-                            .small()
-                            .w_fill()
-                            .changed()
-                        {
-                            self.preflight_stale = true;
-                            let _ = self.sync_inputs_to_config(true);
-                            self.trigger_preflight(false);
-                        }
-                    });
-
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text("Supergateway Port:").text_sm().muted();
-                        if ui
-                            .text_input(&mut self.sg_port_input)
-                            .small()
-                            .mono()
-                            .w(80)
-                            .changed()
-                        {
-                            self.preflight_stale = true;
-                        }
-                        ui.spacer();
-                        ui.text("OAuth Port:").text_sm().muted();
-                        if ui
-                            .text_input(&mut self.oauth_port_input)
-                            .small()
-                            .mono()
-                            .w(80)
-                            .changed()
-                        {
-                            self.preflight_stale = true;
-                        }
-                    });
-
-                    if self.oauth_choice == UiOAuthChoice::External {
-                        if ui
-                            .text_input(&mut self.ext_oauth_cmd_input)
-                            .placeholder("External OAuth command (uses SUPERGATEWAY_* env vars)")
-                            .small()
-                            .mono()
-                            .w_fill()
-                            .changed()
-                        {
-                            let _ = self.sync_inputs_to_config(true);
-                        }
-                        if ui
-                            .text_input(&mut self.ext_passcode_file_input)
-                            .placeholder("Optional passcode file path (SUPERGATEWAY_PASSCODE_FILE)")
-                            .small()
-                            .mono()
-                            .w_fill()
-                            .changed()
-                        {
-                            let _ = self.sync_inputs_to_config(true);
-                        }
-                    } else if self.oauth_choice == UiOAuthChoice::Disabled
-                        && ui
-                            .switch(
-                                &mut self.config.allow_unauthenticated_tunnel,
-                                "Allow unauthenticated public tunnel (unsafe for shell tools)",
-                            )
-                            .changed()
-                    {
-                        let _ = self.config.save();
-                    }
-                });
-            });
-        });
-    }
-
-    fn render_preflight_tab(&mut self, ui: &mut Ui<'_>) {
-        let (ok_cnt, warn_cnt, err_cnt) = self.preflight_issue_counts();
-
-        ui.column().fill().gap(8).children(|ui| {
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.badge(format!("{ok_cnt} OK")).success();
-                if warn_cnt > 0 {
-                    ui.badge(format!("{warn_cnt} Warn")).warning();
-                }
-                if err_cnt > 0 {
-                    ui.badge(format!("{err_cnt} Error")).danger();
-                }
-                if self.preflight_busy && !self.starting_all {
-                    ui.spinner();
-                }
-                ui.spacer();
-                if ui
-                    .button("Re-check")
-                    .icon(IconName::Refresh)
-                    .small()
-                    .outline()
-                    .clicked()
-                {
-                    self.trigger_preflight(true);
-                }
-            });
-
-            ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().gap(8).children(|ui| {
-                    if let Some(report) = self.preflight.clone() {
-                        for (idx, item) in report.items.iter().enumerate() {
-                            ui.key(idx, |ui| {
-                                ui.card().w_fill().p(10).gap(4).children(|ui| {
-                                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                        let (tag, tone) = match item.status {
-                                            CheckStatus::Ok => ("OK", Tone::Success),
-                                            CheckStatus::Warning => ("WARN", Tone::Warning),
-                                            CheckStatus::Error => ("ERR", Tone::Danger),
-                                        };
-                                        ui.badge(tag).tone(tone);
-                                        ui.text(&item.name).font_medium();
-                                    });
-                                    ui.text(&item.detail).text_sm().muted();
-                                    if let Some(hint) = &item.remediation {
-                                        ui.text(format!("Fix: {hint}")).text_sm();
-                                    }
-                                    if item.name == "servers.json"
-                                        && item.status == CheckStatus::Error
-                                    {
-                                        ui.row().gap(6).items_center().children(|ui| {
-                                            if ui
-                                                .button("Create Starter")
-                                                .icon(IconName::Plus)
-                                                .small()
-                                                .primary()
-                                                .clicked()
-                                            {
-                                                self.create_starter_config();
-                                            }
-                                            if ui
-                                                .button("Browse...")
-                                                .icon(IconName::FolderOpen)
-                                                .small()
-                                                .outline()
-                                                .clicked()
-                                            {
-                                                self.open_servers_file_dialog(ui);
-                                            }
-                                        });
-                                    }
-                                });
-                            });
-                        }
-                    } else {
-                        ui.text("Running dependency checks...").text_sm().muted();
-                    }
-                });
-            });
         });
     }
 
@@ -1851,7 +1130,6 @@ impl SpanApp {
                 ui.segmented(&mut self.log_filter).small().children(|ui| {
                     ui.item(LogFilter::All, "All");
                     ui.item(LogFilter::Supergateway, "SG");
-                    ui.item(LogFilter::OAuth, "OAuth");
                     ui.item(LogFilter::Tunnel, "Tunnel");
                 });
                 ui.spacer();
@@ -1988,7 +1266,7 @@ impl SpanApp {
                     }
                 } else {
                     let tip = if disabled_by_config {
-                        "Enable OAuth in Setup to start OAuth Proxy"
+                        "Disabled in configuration"
                     } else {
                         "Start service"
                     };
@@ -2023,7 +1301,6 @@ impl SpanApp {
             .filter(|e| match self.log_filter {
                 LogFilter::All => true,
                 LogFilter::Supergateway => e.service == ServiceId::Supergateway,
-                LogFilter::OAuth => e.service == ServiceId::OAuthProxy,
                 LogFilter::Tunnel => e.service == ServiceId::Tunnel,
             })
             .cloned()
@@ -2088,18 +1365,5 @@ fn copy_fallback_if_hidden(
         *pending = Some(text.to_string());
         *opening_window = true;
         app.open_window(Window::MAIN, main_window_options(icon.clone()));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::needs_onboarding;
-
-    #[test]
-    fn onboarding_only_when_nothing_configured_yet() {
-        assert!(needs_onboarding(false, false));
-        assert!(!needs_onboarding(true, false));
-        assert!(!needs_onboarding(false, true));
-        assert!(!needs_onboarding(true, true));
     }
 }

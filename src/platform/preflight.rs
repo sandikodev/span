@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, OAuthMode, ServerEndpoint, parse_servers_json};
+use crate::config::{AppConfig, ServerEndpoint, parse_servers_json};
 use crate::platform::detect::{
     ResolvedTarget, check_loopback_port_free, check_tcp_reachable, parse_upstream_urls,
     windows_path_to_wsl, wsl_shell_path_prefix,
@@ -267,7 +267,7 @@ pub fn run_preflight(
                 items.push(PreflightItem {
                     name: "cloudflared".into(),
                     status: CheckStatus::Error,
-                    detail: "WSL2 is in NAT mode (WSL cannot reach Windows 127.0.0.1 OAuth proxy) and Windows cloudflared is not installed".into(),
+                    detail: "WSL2 is in NAT mode (WSL cannot reach Windows 127.0.0.1 supergateway) and Windows cloudflared is not installed".into(),
                     remediation: Some("Either add `networkingMode=mirrored` under `[wsl2]` in %USERPROFILE%\\.wslconfig (then `wsl --shutdown`) or install cloudflared on Windows (`winget install Cloudflare.cloudflared`).".into()),
                 });
             }
@@ -432,34 +432,6 @@ pub fn run_preflight(
         });
     }
 
-    if !matches!(cfg.oauth_mode, OAuthMode::Disabled) {
-        if cfg.oauth_port == cfg.supergateway_port {
-            items.push(PreflightItem {
-                name: format!("Port {}", cfg.oauth_port),
-                status: CheckStatus::Error,
-                detail: format!(
-                    "OAuth proxy port {} collides with Supergateway port",
-                    cfg.oauth_port
-                ),
-                remediation: Some("Use distinct ports for Supergateway and OAuth proxy.".into()),
-            });
-        } else if runner.is_port_free(cfg.oauth_port) {
-            items.push(PreflightItem {
-                name: format!("Port {}", cfg.oauth_port),
-                status: CheckStatus::Ok,
-                detail: "127.0.0.1 port available for OAuth proxy".into(),
-                remediation: None,
-            });
-        } else {
-            items.push(PreflightItem {
-                name: format!("Port {}", cfg.oauth_port),
-                status: CheckStatus::Warning,
-                detail: format!("127.0.0.1:{} is currently in use", cfg.oauth_port),
-                remediation: Some("Stop the conflicting process or change oauth_port.".into()),
-            });
-        }
-    }
-
     PreflightReport {
         items,
         use_windows_cloudflared_fallback,
@@ -580,7 +552,7 @@ mod tests {
         let runner = FakeRunner {
             cmds,
             files,
-            free_ports: vec![8000, 8002],
+            free_ports: vec![8000],
             reachable_ports: vec![],
         };
         let report = run_preflight(&base_cfg(), &ResolvedTarget::UnixNative, &runner);
@@ -635,7 +607,7 @@ mod tests {
         let runner_no_win_cf = FakeRunner {
             cmds: cmds.clone(),
             files: files.clone(),
-            free_ports: vec![8000, 8002],
+            free_ports: vec![8000],
             reachable_ports: vec![],
         };
         let rep_err = run_preflight(&base_cfg(), &target, &runner_no_win_cf);
@@ -654,7 +626,7 @@ mod tests {
         let runner_win_cf = FakeRunner {
             cmds,
             files,
-            free_ports: vec![8000, 8002],
+            free_ports: vec![8000],
             reachable_ports: vec![],
         };
         let rep_ok = run_preflight(&base_cfg(), &target, &runner_win_cf);
@@ -706,7 +678,7 @@ mod tests {
         let runner = FakeRunner {
             cmds,
             files,
-            free_ports: vec![8000, 8002],
+            free_ports: vec![8000],
             reachable_ports: vec![],
         };
         let report = run_preflight(&base_cfg(), &ResolvedTarget::UnixNative, &runner);
@@ -721,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn test_preflight_flags_port_collision_and_non_loopback_host_warning() {
+    fn test_preflight_flags_non_loopback_host_and_port_override_warnings() {
         let mut cmds = HashMap::new();
         cmds.insert(
             ("unix".into(), "bun --version".into()),
@@ -763,7 +735,6 @@ mod tests {
 
         let mut cfg = base_cfg();
         cfg.supergateway_port = 8000;
-        cfg.oauth_port = 8000;
         let runner = FakeRunner {
             cmds,
             files,
@@ -771,7 +742,9 @@ mod tests {
             reachable_ports: vec![],
         };
         let report = run_preflight(&cfg, &ResolvedTarget::UnixNative, &runner);
-        assert!(report.has_errors());
+        // No port-collision error exists anymore (single supergateway
+        // port); the override warnings below are the whole point.
+        assert!(!report.has_errors());
         assert!(
             report
                 .items

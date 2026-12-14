@@ -2,10 +2,9 @@
 
 use super::{Cli, CliError, EXIT_FAILURE, EXIT_OK};
 use crate::config::{
-    AppConfig, OAuthMode, TargetPreference, default_app_dir, default_config_toml_path,
+    AppConfig, TargetPreference, default_app_dir, default_config_toml_path,
     default_servers_json_path,
 };
-use crate::oauth::store::{MAX_REFRESH_AGE_SECS, now_secs, refresh_lifetime_summary_from_dir};
 use crate::output::{self, Mode};
 use crate::platform::detect::{
     check_loopback_port_free, check_tcp_reachable, detect_environment,
@@ -301,7 +300,7 @@ struct StatusReport {
     target: String,
     config_toml: String,
     config_exists: bool,
-    oauth_mode: &'static str,
+    tunnel_provider: String,
     services: Vec<ServiceStatus>,
     tunnel_url: Option<String>,
     log_path: String,
@@ -310,7 +309,6 @@ struct StatusReport {
 fn port_for(id: &str, cfg: &AppConfig) -> u16 {
     match id {
         "supergateway" => cfg.supergateway_port,
-        "oauth" => cfg.oauth_port,
         _ => 0,
     }
 }
@@ -343,12 +341,6 @@ pub fn status(cli: &Cli) -> Result<u8, CliError> {
     let scan = detect_environment(&cfg.target);
     let config_toml = default_config_toml_path();
     let log_path = crate::state::stack_log_path();
-
-    let oauth_mode = match &cfg.oauth_mode {
-        OAuthMode::BuiltIn => "built-in",
-        OAuthMode::External { .. } => "external",
-        OAuthMode::Disabled => "disabled",
-    };
 
     let inspect = crate::state::inspect();
     let (running, status_kind, reason, state) = match inspect {
@@ -420,17 +412,13 @@ pub fn status(cli: &Cli) -> Result<u8, CliError> {
                 }
             })
             .collect(),
-        None => ["supergateway", "oauth", "tunnel"]
+        None => ["supergateway", "tunnel"]
             .into_iter()
             .map(|id| {
                 let port = port_for(id, &cfg);
                 ServiceStatus {
                     id: id.to_string(),
-                    state: if id == "oauth" && oauth_mode == "disabled" {
-                        "disabled".to_string()
-                    } else {
-                        "stopped".to_string()
-                    },
+                    state: "stopped".to_string(),
                     port,
                     listening: port > 0 && check_tcp_reachable(port, Duration::from_millis(300)),
                     detail: None,
@@ -451,7 +439,7 @@ pub fn status(cli: &Cli) -> Result<u8, CliError> {
             .unwrap_or_else(|| scan.recommended.label()),
         config_toml: config_toml.display().to_string(),
         config_exists: config_toml.exists(),
-        oauth_mode,
+        tunnel_provider: cfg.tunnel_provider.clone(),
         services,
         tunnel_url: state.as_ref().and_then(|state| state.tunnel_url.clone()),
         log_path: log_path.display().to_string(),
@@ -472,7 +460,18 @@ pub fn status(cli: &Cli) -> Result<u8, CliError> {
         ("Supervisor".to_string(), supervisor),
         ("Detail".to_string(), report.reason.clone()),
         ("Target".to_string(), report.target.clone()),
-        ("OAuth mode".to_string(), report.oauth_mode.to_string()),
+        (
+            "Tunnel provider".to_string(),
+            report.tunnel_provider.clone(),
+        ),
+        (
+            "Supergateway auth".to_string(),
+            if cfg.has_native_supergateway_auth() {
+                "API key configured (--apiKey/--apiKeyFile)".to_string()
+            } else {
+                "none — tunnel URL is unauthenticated".to_string()
+            },
+        ),
         (
             "config.toml".to_string(),
             format!(
@@ -550,22 +549,19 @@ fn status_label(status: &CheckStatus) -> &'static str {
     }
 }
 
-/// Doctor honesty fix: the port-in-use warnings fire precisely
-/// because Span's own supervisor is running. When it is, those two
-/// warnings are downgraded to Ok with the owning pid named, instead
-/// of telling the user to stop a "conflicting process" that is Span.
+/// Doctor honesty fix: the port-in-use warning fires precisely
+/// because Span's own supervisor is running. When it is, the warning
+/// is downgraded to Ok with the owning pid named, instead of telling
+/// the user to stop a "conflicting process" that is Span.
 fn annotate_own_port_items(
     items: &mut [DoctorItem],
     running_pid: Option<u32>,
     supergateway_port: u16,
-    oauth_port: u16,
 ) {
     let Some(pid) = running_pid else { return };
     for item in items.iter_mut() {
         let port = if item.name == format!("Port {supergateway_port}") {
             Some(supergateway_port)
-        } else if item.name == format!("Port {oauth_port}") {
-            Some(oauth_port)
         } else {
             None
         };
@@ -598,39 +594,27 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
         })
         .collect::<Vec<_>>();
 
-    // Refresh-token absolute lifetimes (aggregate counts only, raw read of
-    // the canonical OAuth dir — the same dir StackController uses). Omitted
-    // when OAuth is disabled or no refresh tokens exist. A Warning here
-    // counts toward `warnings` but, like every warning, never flips `ok`.
-    if !matches!(cfg.oauth_mode, OAuthMode::Disabled)
-        && let Some(summary) = refresh_lifetime_summary_from_dir(&default_app_dir())
-    {
-        let now = now_secs();
-        let near_deadline = summary
-            .nearest_deadline
-            .is_some_and(|deadline| deadline < now.saturating_add(30 * 24 * 60 * 60));
-        let status = if summary.legacy_count > 0 || near_deadline {
-            CheckStatus::Warning
-        } else {
-            CheckStatus::Ok
-        };
-        let days_remaining = match summary.nearest_deadline {
-            Some(deadline) => (deadline.saturating_sub(now) / 86_400).to_string(),
-            None => "unknown".to_string(),
-        };
+    // Tunnel exposure honesty: with no supergateway-native API key,
+    // the public tunnel URL is unauthenticated — anyone holding it
+    // can use every MCP server in servers.json. Span does not wrap
+    // supergateway in an auth proxy anymore, so surface this plainly.
+    if cfg.tunnel_provider == "cloudflared" && !cfg.has_native_supergateway_auth() {
         items.push(DoctorItem {
-            name: "Refresh-token lifetimes".to_string(),
-            status: status_label(&status),
-            detail: format!(
-                "{} refresh token(s), {} legacy (no issued_at); nearest maximum-lifetime deadline in {}d (cap {}d)",
-                summary.total,
-                summary.legacy_count,
-                days_remaining,
-                MAX_REFRESH_AGE_SECS / 86_400
-            ),
+            name: "Tunnel exposure".to_string(),
+            status: "warning",
+            detail: "public tunnel reaches supergateway without an API key; anyone with the URL can use your MCP servers".to_string(),
             remediation: Some(
-                "Re-authorize before the deadline; regenerate the passcode if a leak is suspected."
+                "Add --apiKeyFile to supergateway_extra_args in config.toml (supergateway-native auth), or put an access policy on the tunnel provider."
                     .to_string(),
+            ),
+        });
+    } else if cfg.tunnel_provider != "cloudflared" {
+        items.push(DoctorItem {
+            name: "Tunnel provider".to_string(),
+            status: "warning",
+            detail: format!("unknown tunnel provider '{}'", cfg.tunnel_provider),
+            remediation: Some(
+                "Supported providers: cloudflared. Fix tunnel_provider in config.toml.".to_string(),
             ),
         });
     }
@@ -657,7 +641,7 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
                 CheckStatus::Warning,
                 format!("tunnel token file missing at {}", token_path.display()),
                 Some(
-                    "Create a tunnel in the Cloudflare ZeroTrust dashboard, save its token to this file (0600), route the hostname to the OAuth port — or run `span tunnel login`."
+                    "Create a tunnel in the Cloudflare ZeroTrust dashboard, save its token to this file (0600), route the hostname to the supergateway port — or run `span tunnel login`."
                         .to_string(),
                 ),
             )
@@ -674,12 +658,7 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
         Ok((crate::state::Presence::Running, Some(state))) => Some(state.supervisor_pid),
         _ => None,
     };
-    annotate_own_port_items(
-        &mut items,
-        running_pid,
-        cfg.supergateway_port,
-        cfg.oauth_port,
-    );
+    annotate_own_port_items(&mut items, running_pid, cfg.supergateway_port);
 
     let errors = report
         .items
@@ -852,7 +831,7 @@ struct UninstallReport {
 
 /// `span uninstall`: remove Span-managed runtimes; with `--purge
 /// --yes` also remove the whole config dir (state, tokens,
-/// passcodes, keys). Refuses while the supervisor is running
+/// runtime state). Refuses while the supervisor is running
 /// (it would recreate state immediately). System/bundled runtimes
 /// outside Span-managed dirs are never touched.
 pub fn uninstall(cli: &Cli, dry_run: bool, purge: bool, yes: bool) -> Result<u8, CliError> {
@@ -876,13 +855,10 @@ pub fn uninstall(cli: &Cli, dry_run: bool, purge: bool, yes: bool) -> Result<u8,
     // files inside the purge roots are reported as deleted.
     let loaded_cfg = cli.load_config().ok();
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(cfg) = &loaded_cfg {
-        if let Some(p) = &cfg.tunnel_token_file {
-            candidates.push(p.clone());
-        }
-        if let Some(p) = &cfg.external_oauth_passcode_file {
-            candidates.push(p.clone());
-        }
+    if let Some(cfg) = &loaded_cfg
+        && let Some(p) = &cfg.tunnel_token_file
+    {
+        candidates.push(p.clone());
     }
     let absolutize = |p: &Path| {
         if p.is_absolute() {
@@ -942,7 +918,7 @@ pub fn uninstall(cli: &Cli, dry_run: bool, purge: bool, yes: bool) -> Result<u8,
             }
             if purge {
                 println!(
-                    "warning: purge deletes settings, passcode and ALL client tokens — every AI client must sign in again; this cannot be undone."
+                    "warning: purge deletes settings, runtime state and logs; AI clients must reconnect to a new tunnel URL. This cannot be undone."
                 );
             }
             for ext in &report.preserved_external {
@@ -978,7 +954,7 @@ pub fn uninstall(cli: &Cli, dry_run: bool, purge: bool, yes: bool) -> Result<u8,
             print_report(&report);
         }
         return Err(CliError::usage(
-            "refusing to purge user data without --yes (state, tokens and passcodes would be deleted)",
+            "refusing to purge user data without --yes (settings, state and logs would be deleted)",
         ));
     }
     // Re-inspect immediately before removal (TOCTOU shrink): a
@@ -1022,11 +998,11 @@ pub fn tunnel_login(cli: &Cli) -> Result<u8, CliError> {
 /// Used by the GUI-agnostic commands to report a configuration summary.
 pub fn config_summary(cfg: &AppConfig) -> String {
     format!(
-        "target={} supergateway_port={} oauth_port={} oauth_mode={:?}",
+        "target={} supergateway_port={} tunnel_provider={} supergateway_extra_args={}",
         preference_label(&cfg.target),
         cfg.supergateway_port,
-        cfg.oauth_port,
-        cfg.oauth_mode
+        cfg.tunnel_provider,
+        cfg.supergateway_extra_args.len()
     )
 }
 
@@ -1051,7 +1027,7 @@ mod tests {
                 remediation: None,
             },
         ];
-        annotate_own_port_items(&mut items, Some(4242), 8000, 8002);
+        annotate_own_port_items(&mut items, Some(4242), 8000);
         assert_eq!(items[0].status, "ok");
         assert!(items[0].detail.contains("4242"), "got: {}", items[0].detail);
         assert_eq!(items[0].remediation, None);
@@ -1065,7 +1041,7 @@ mod tests {
             detail: "in use".to_string(),
             remediation: None,
         }];
-        annotate_own_port_items(&mut items2, None, 8000, 8002);
+        annotate_own_port_items(&mut items2, None, 8000);
         assert_eq!(items2[0].status, "warning");
     }
 

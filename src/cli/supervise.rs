@@ -10,7 +10,6 @@
 //! * `StackController` dropping on any exit path, which stops the children.
 
 use super::{Cli, CliError, EXIT_OK};
-use crate::config::AppConfig;
 use crate::platform::detect::detect_environment;
 use crate::platform::local_datetime;
 use crate::platform::preflight::{OsCommandRunner, run_preflight};
@@ -106,7 +105,7 @@ fn state_label(state: &ServiceState) -> (&'static str, Option<String>) {
     }
 }
 
-fn service_entries(snapshot: &StackSnapshot, cfg: &AppConfig) -> Vec<ServiceEntry> {
+fn service_entries(snapshot: &StackSnapshot) -> Vec<ServiceEntry> {
     fn entry(id: &str, state: &ServiceState) -> ServiceEntry {
         let (label, detail) = state_label(state);
         ServiceEntry {
@@ -116,25 +115,13 @@ fn service_entries(snapshot: &StackSnapshot, cfg: &AppConfig) -> Vec<ServiceEntr
         }
     }
 
-    let oauth = if matches!(cfg.oauth_mode, crate::config::OAuthMode::Disabled) {
-        ServiceEntry::new("oauth", "disabled")
-    } else {
-        entry("oauth", &snapshot.oauth_proxy)
-    };
-
     vec![
         entry("supergateway", &snapshot.supergateway),
-        oauth,
         entry("tunnel", &snapshot.tunnel),
     ]
 }
 
-fn build_state(
-    started_at: u64,
-    target: &str,
-    snapshot: &StackSnapshot,
-    cfg: &AppConfig,
-) -> StackState {
+fn build_state(started_at: u64, target: &str, snapshot: &StackSnapshot) -> StackState {
     StackState {
         schema_version: STATE_SCHEMA_VERSION,
         supervisor_pid: std::process::id(),
@@ -145,7 +132,7 @@ fn build_state(
         updated_at: now_unix(),
         target: target.to_string(),
         log_path: stack_log_path().display().to_string(),
-        services: service_entries(snapshot, cfg),
+        services: service_entries(snapshot),
         tunnel_url: snapshot.tunnel_url.clone(),
         endpoints: snapshot.endpoints.clone(),
     }
@@ -224,7 +211,7 @@ pub fn run(cli: &Cli) -> Result<u8, CliError> {
         )));
     }
 
-    let state = build_state(started_at, &target.label(), &controller.snapshot(), &cfg);
+    let state = build_state(started_at, &target.label(), &controller.snapshot());
     state.write().map_err(CliError::failure)?;
     log.line(&format!(
         "supervisor ready: state written to {}",
@@ -265,7 +252,7 @@ pub fn run(cli: &Cli) -> Result<u8, CliError> {
         }
         last_seq = last_seq.max(snapshot.log_seq);
 
-        let next = build_state(started_at, &target.label(), &snapshot, &cfg);
+        let next = build_state(started_at, &target.label(), &snapshot);
         if next.services != last_state.services
             || next.tunnel_url != last_state.tunnel_url
             || next.endpoints != last_state.endpoints

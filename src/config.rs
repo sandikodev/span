@@ -12,28 +12,19 @@ pub enum TargetPreference {
     Wsl(Option<String>),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum OAuthMode {
-    #[default]
-    BuiltIn,
-    External {
-        command: String,
-    },
-    Disabled,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub target: TargetPreference,
     pub supergateway_port: u16,
-    pub oauth_port: u16,
     pub config_path: PathBuf,
-    pub oauth_mode: OAuthMode,
-    pub allow_unauthenticated_tunnel: bool,
     pub extra_tunnel_args: Vec<String>,
-    pub external_oauth_passcode_file: Option<PathBuf>,
+    /// Tunnel provider name. "cloudflared" is the only supported
+    /// provider today; an unknown name fails loudly at start.
+    pub tunnel_provider: String,
+    /// Extra args appended verbatim to the supergateway command line
+    /// (e.g. `--apiKeyFile <path>` for supergateway-native auth).
+    pub supergateway_extra_args: Vec<String>,
     /// Named-tunnel mode: when set, cloudflared runs with
     /// `--token-file <path>` instead of a quick-tunnel `--url`.
     /// The token itself lives only in that file (keep it 0600),
@@ -53,12 +44,10 @@ impl PartialEq for AppConfig {
     fn eq(&self, other: &Self) -> bool {
         self.target == other.target
             && self.supergateway_port == other.supergateway_port
-            && self.oauth_port == other.oauth_port
             && self.config_path == other.config_path
-            && self.oauth_mode == other.oauth_mode
-            && self.allow_unauthenticated_tunnel == other.allow_unauthenticated_tunnel
             && self.extra_tunnel_args == other.extra_tunnel_args
-            && self.external_oauth_passcode_file == other.external_oauth_passcode_file
+            && self.tunnel_provider == other.tunnel_provider
+            && self.supergateway_extra_args == other.supergateway_extra_args
             && self.tunnel_token_file == other.tunnel_token_file
             && self.tunnel_hostname == other.tunnel_hostname
     }
@@ -70,16 +59,28 @@ impl Default for AppConfig {
         Self {
             target: TargetPreference::Auto,
             supergateway_port: 8000,
-            oauth_port: 8002,
             config_path: default_servers_json_path(),
-            oauth_mode: OAuthMode::BuiltIn,
-            allow_unauthenticated_tunnel: false,
             extra_tunnel_args: Vec::new(),
-            external_oauth_passcode_file: None,
+            tunnel_provider: "cloudflared".to_string(),
+            supergateway_extra_args: Vec::new(),
             tunnel_token_file: None,
             tunnel_hostname: None,
             source_path: None,
         }
+    }
+}
+
+impl AppConfig {
+    /// True when user-supplied supergateway args carry a native API
+    /// key gate (`--apiKey` / `--apiKeyFile`, also `=` forms). Without
+    /// it, the public tunnel reaches supergateway unauthenticated.
+    pub fn has_native_supergateway_auth(&self) -> bool {
+        self.supergateway_extra_args.iter().any(|a| {
+            a == "--apiKey"
+                || a == "--apiKeyFile"
+                || a.starts_with("--apiKey=")
+                || a.starts_with("--apiKeyFile=")
+        })
     }
 }
 
@@ -618,12 +619,10 @@ mod tests {
         let cfg = AppConfig {
             target: TargetPreference::Wsl(Some("Ubuntu".to_string())),
             supergateway_port: 8100,
-            oauth_port: 8102,
             config_path: PathBuf::from("/tmp/servers.json"),
-            oauth_mode: OAuthMode::BuiltIn,
-            allow_unauthenticated_tunnel: false,
             extra_tunnel_args: vec!["--protocol".into(), "http2".into()],
-            external_oauth_passcode_file: None,
+            tunnel_provider: "cloudflared".to_string(),
+            supergateway_extra_args: vec!["--apiKeyFile".into(), "/tmp/keys.txt".into()],
             tunnel_token_file: None,
             tunnel_hostname: None,
             source_path: None,
@@ -632,6 +631,29 @@ mod tests {
         let loaded = AppConfig::load_from(&path).unwrap();
         assert_eq!(cfg, loaded);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_native_auth_detection_and_legacy_oauth_keys_ignored() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.has_native_supergateway_auth());
+        cfg.supergateway_extra_args = vec!["--apiKeyFile=/tmp/keys".into()];
+        assert!(cfg.has_native_supergateway_auth());
+
+        // Legacy pre-simplify keys (oauth_mode/oauth_port/...) in an
+        // existing user config must be ignored, not brick loading.
+        let dir = std::env::temp_dir().join(format!("sg-tray-legacy-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "oauth_port = 8002\noauth_mode = \"built_in\"\nallow_unauthenticated_tunnel = false\nsupergateway_port = 9000\n",
+        )
+        .unwrap();
+        let loaded = AppConfig::load_from(&path).unwrap();
+        assert_eq!(loaded.supergateway_port, 9000);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
