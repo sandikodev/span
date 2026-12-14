@@ -99,7 +99,13 @@
   inspect.rs doctor item); zero test lines touched; orchestrator gate
   re-verified PASS 72; live doctor smoke on real state shows Warning
   aggregate (3 legacy tokens, nearest deadline 179d, no secrets).
-- [ ] Ep3b security audit dispatched `ses_d8ba91e79ffeWVldglS2qfsbJA`.
+- [x] Ep3b security audit: **confirm+2 pass-with-notes** — Ep3 medium
+  (unbounded sliding) CLOSED in all paths; frozen tests byte-identical;
+  doctor aggregates-only; scope clean. Residual lows -> Ep3c:
+  access token at boundary outlives cap <=24h (clamp access expiry to
+  deadline); non-saturating `now+TTL` at store.rs:338 / inspect.rs:579.
+  Auditor could not run gate first-hand (host no cc); 72-passed gate is
+  orchestrator container-verified.
 
 
 ## Episode 3 — IN FLIGHT (multi-agent dispatch, 2026-12-14)
