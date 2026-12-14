@@ -10,6 +10,7 @@ use std::path::PathBuf;
 /// True when a graphical display is advertised in the environment
 /// (Wayland or X11). Linux-only gate: macOS/Windows GUIs do not use
 /// these variables.
+#[allow(dead_code)] // used by the linux+gui entry gate below and unit tests
 fn display_available(mut getenv: impl FnMut(&str) -> Option<String>) -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()

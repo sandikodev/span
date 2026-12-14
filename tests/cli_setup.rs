@@ -183,3 +183,92 @@ fn help_lists_setup_config_tunnel_and_uninstall() {
         .stdout(predicate::str::contains("uninstall"))
         .stdout(predicate::str::contains("--install-missing"));
 }
+
+#[test]
+fn uninstall_classifies_token_file_preserved_vs_in_plan() {
+    let home = temp_home("uninstall-preserved");
+    let data_home = home.join("data");
+    let config_home = home.join("config");
+    let config_dir = config_home.join("span");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    // Token OUTSIDE span dirs: preserved by purge.
+    let external_token = home.join("secrets").join("cf-token");
+    std::fs::create_dir_all(external_token.parent().unwrap()).unwrap();
+    std::fs::write(&external_token, "token-outside\n").unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!("tunnel_token_file = \"{}\"\n", external_token.display()),
+    )
+    .unwrap();
+
+    let mut cmd = span_in(&home);
+    cmd.env("XDG_DATA_HOME", &data_home)
+        .env("XDG_CONFIG_HOME", &config_home);
+    let output = cmd
+        .args(["uninstall", "--purge", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = parse_json(&output.stdout);
+    let preserved: Vec<String> = value["data"]["preserved_external"]
+        .as_array()
+        .expect("preserved_external array")
+        .iter()
+        .map(|v| v.as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        preserved.iter().any(|p| p.contains("cf-token")),
+        "external token must be classified preserved: {preserved:?}"
+    );
+    let deleted: Vec<String> = value["data"]["deleted_in_plan"]
+        .as_array()
+        .expect("deleted_in_plan array")
+        .iter()
+        .map(|v| v.as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(deleted.is_empty(), "nothing in-plan yet: {deleted:?}");
+
+    // Token INSIDE the config dir: purge will delete it — must be
+    // reported as deleted-in-plan, never as preserved.
+    let inside_token = config_dir.join("cf-token");
+    std::fs::write(&inside_token, "token-inside\n").unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!("tunnel_token_file = \"{}\"\n", inside_token.display()),
+    )
+    .unwrap();
+    let mut cmd = span_in(&home);
+    cmd.env("XDG_DATA_HOME", &data_home)
+        .env("XDG_CONFIG_HOME", &config_home);
+    let output = cmd
+        .args(["uninstall", "--purge", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let value = parse_json(&output.stdout);
+    let preserved: Vec<String> = value["data"]["preserved_external"]
+        .as_array()
+        .expect("preserved_external array")
+        .iter()
+        .map(|v| v.as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        preserved.is_empty(),
+        "in-plan token must not claim preserved: {preserved:?}"
+    );
+    let deleted: Vec<String> = value["data"]["deleted_in_plan"]
+        .as_array()
+        .expect("deleted_in_plan array")
+        .iter()
+        .map(|v| v.as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        deleted.iter().any(|p| p.contains("cf-token")),
+        "in-plan token must be listed as deleted: {deleted:?}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
