@@ -4,7 +4,9 @@
 #
 # Produces:
 #   dist/span-<version>-linux-x86_64.tar.gz   portable CLI + GUI binaries
-#   dist/span_<version>-1_amd64.deb           Debian/Ubuntu package (cargo-deb)
+#                                             + bundled pinned runtimes (./runtimes/)
+#   dist/span_<version>-1_amd64.deb           Debian/Ubuntu package (cargo-deb;
+#                                             binaries only — system components expected)
 #   dist/SHA256SUMS
 #
 # Cross-builds the Windows executables and archives them too when cargo-xwin is
@@ -57,6 +59,50 @@ install -m 0755 target/release/span "$stage/span"
 install -m 0755 target/release/span-gui "$stage/span-gui"
 install -m 0644 LICENSE README.md CHANGELOG.md "$stage/"
 
+# --- Bundled runtimes (pinned in runtimes.json) ---------------------
+# Layout contract (must match src/platform/runtime.rs detector):
+#   runtimes/bin/cloudflared
+#   runtimes/supergateway/            (npm global prefix; bin/ inside)
+#   runtimes/node-v<ver>-<plat>/      (bin/node inside, except Windows)
+PIN_NODE="$(jq -r .node_version "$ROOT/runtimes.json")"
+PIN_SUPERGATEWAY="$(jq -r .supergateway_version "$ROOT/runtimes.json")"
+PIN_SUPERGATEWAY_SHA512="$(jq -r .supergateway_tarball_sha512_b64 "$ROOT/runtimes.json")"
+PIN_CLOUDFLARED="$(jq -r .cloudflared_version "$ROOT/runtimes.json")"
+
+verify_supergateway_tarball() {
+    local actual
+    actual="$(openssl dgst -sha512 -binary "$1" | base64 -w0)"
+    if [ "$actual" != "$PIN_SUPERGATEWAY_SHA512" ]; then
+        echo "error: supergateway tarball sha512 mismatch (pinned in runtimes.json)" >&2
+        exit 1
+    fi
+}
+
+fetch_supergateway_tarball() {
+    curl -fsSL "https://registry.npmjs.org/supergateway/-/supergateway-${PIN_SUPERGATEWAY}.tgz" -o "$1"
+    verify_supergateway_tarball "$1"
+}
+
+bundle_linux_runtimes() {
+    local dest="$1/runtimes"
+    mkdir -p "$dest/bin"
+    step "Bundling Node v${PIN_NODE} (linux-x64, sha256-verified)"
+    local node_tar="node-v${PIN_NODE}-linux-x64.tar.xz"
+    curl -fsSL "https://nodejs.org/dist/v${PIN_NODE}/${node_tar}" -o "/tmp/${node_tar}"
+    curl -fsSL "https://nodejs.org/dist/v${PIN_NODE}/SHASUMS256.txt" -o /tmp/node-shasums.txt
+    (cd /tmp && grep " ${node_tar}\$" node-shasums.txt | sha256sum -c -)
+    mkdir -p "$dest/node-v${PIN_NODE}-linux-x64"
+    tar -xJf "/tmp/${node_tar}" -C "$dest/node-v${PIN_NODE}-linux-x64" --strip-components=1
+    step "Bundling supergateway ${PIN_SUPERGATEWAY} (npm prefix, sha512-pinned)"
+    fetch_supergateway_tarball "/tmp/supergateway-${PIN_SUPERGATEWAY}.tgz"
+    npm install -g --ignore-scripts --prefix "$dest/supergateway" "/tmp/supergateway-${PIN_SUPERGATEWAY}.tgz"
+    step "Bundling cloudflared ${PIN_CLOUDFLARED} (linux-amd64)"
+    curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${PIN_CLOUDFLARED}/cloudflared-linux-amd64" -o "$dest/bin/cloudflared"
+    chmod +x "$dest/bin/cloudflared"
+}
+
+bundle_linux_runtimes "$stage"
+
 step "Packing Linux tarball"
 tar -C "$stage" --owner=0 --group=0 --numeric-owner \
     -czf "$DIST/span-${VERSION}-linux-x86_64.tar.gz" .
@@ -80,6 +126,9 @@ if command -v cargo-xwin >/dev/null 2>&1 && rustup target list --installed 2>/de
     install -m 0755 target/x86_64-pc-windows-msvc/release/span.exe "$win_stage/span.exe"
     install -m 0755 target/x86_64-pc-windows-msvc/release/span-gui.exe "$win_stage/span-gui.exe"
     install -m 0644 LICENSE README.md CHANGELOG.md "$win_stage/"
+    # NOTE: the Windows zip's bundled runtimes are assembled in CI
+    # (.github/workflows/release.yml, windows-latest with real npm);
+    # a Linux-side npm prefix would have the wrong layout for Win32.
 
     step "Packing Windows zip"
     need zip

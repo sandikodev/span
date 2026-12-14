@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Architecture reset (simplify):** Span no longer wraps supergateway. The built-in OAuth 2.1 proxy, passcode/internal-key machinery, WSL dual-realm targets, `span uninstall`, and the runtime downloader are removed; supergateway runs natively and the tunnel provider (cloudflared quick/named, behind a `TunnelProvider` trait) points straight at its port. Release archives bundle pinned Node/supergateway/cloudflared (`runtimes.json`); `span setup` is report-only. Pre-simplify history is preserved on the `archive/oauth-proxy-v0.1` branch.
+
 ### Added
 - Rebranded crate, binary, config directory (`span`), window title, and OAuth consent pages to **Span**.
 - Brand identity assets in `assets/brand/` (transparent logo, mascot, animated GIFs, Windows `.ico`, and GitHub Social Preview banner).

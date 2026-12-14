@@ -10,25 +10,25 @@
   "god_modules_loc": [
     [
       "src/app.rs",
-      2105
+      1301
+    ],
+    [
+      "src/platform/preflight.rs",
+      622
     ],
     [
       "src/supervisor/stack.rs",
-      1429
+      516
     ],
     [
-      "src/oauth/store.rs",
-      1324
+      "src/state.rs",
+      505
     ],
     [
-      "src/cli/inspect.rs",
-      1110
-    ],
-    [
-      "src/platform/runtime.rs",
-      1108
+      "src/servers.rs",
+      424
     ]
   ],
-  "unwrap_sites_src": 235,
+  "unwrap_sites_src": 95,
   "note": "mutants kill-rate: not yet measured (baseline episode pending)"
 }

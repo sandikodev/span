@@ -15,6 +15,8 @@ use crate::platform::preflight::node_major;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+// Packaging pins: runtimes.json (repo root) is the packaging
+// source of truth; these consts mirror it for detector display.
 pub const NODE_VERSION: &str = "22.21.0";
 pub const CLOUDFLARED_VERSION: &str = "2026.12.0";
 pub const SUPERGATEWAY_VERSION: &str = "4.4.0";

@@ -97,14 +97,42 @@ jobs:
           $version = $meta.packages[0].version
           New-Item -ItemType Directory -Force release-assets | Out-Null
 
+          # Bundled zip: span binaries + pinned runtimes beside them
+          # (runtimes.json is the pin source of truth; layout must
+          # match src/platform/runtime.rs detector expectations).
+          # The MSI stays binaries-only (system components expected).
+          $stage = "bundle"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "target/release/span.exe" $stage/
+          Copy-Item "target/release/span-gui.exe" $stage/
+          Copy-Item "LICENSE" $stage/
+          Copy-Item "README.md" $stage/
+          Copy-Item "CHANGELOG.md" $stage/
+
+          $pins = Get-Content "runtimes.json" -Raw | ConvertFrom-Json
+          $dest = "$stage/runtimes"
+          New-Item -ItemType Directory -Force "$dest/bin" | Out-Null
+
+          $nodeZip = "node-v$($pins.node_version)-win-x64.zip"
+          Invoke-WebRequest "https://nodejs.org/dist/v$($pins.node_version)/$nodeZip" -OutFile $nodeZip
+          $sums = (Invoke-WebRequest "https://nodejs.org/dist/v$($pins.node_version)/SHASUMS256.txt").Content -split "`n" | Where-Object { $_ -match [regex]::Escape($nodeZip) }
+          $want = (($sums -split '\s+')[0]).ToLower()
+          $got = (Get-FileHash $nodeZip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "node zip sha256 mismatch" }
+          Expand-Archive $nodeZip -DestinationPath $dest -Force
+
+          $sgTgz = "supergateway-$($pins.supergateway_version).tgz"
+          Invoke-WebRequest "https://registry.npmjs.org/supergateway/-/$sgTgz" -OutFile $sgTgz
+          $sha = [System.Security.Cryptography.SHA512]::Create()
+          $sgBytes = $sha.ComputeHash([System.IO.File]::ReadAllBytes("$PWD/$sgTgz"))
+          if ([Convert]::ToBase64String($sgBytes) -ne $pins.supergateway_tarball_sha512_b64) { throw "supergateway tarball sha512 mismatch" }
+          npm install -g --ignore-scripts --prefix "$dest/supergateway" "$PWD/$sgTgz"
+          if ($LASTEXITCODE -ne 0) { throw "npm install supergateway failed" }
+
+          Invoke-WebRequest "https://github.com/cloudflare/cloudflared/releases/download/$($pins.cloudflared_version)/cloudflared-windows-amd64.exe" -OutFile "$dest/bin/cloudflared.exe"
+
           $zip = "release-assets/span-$version-windows-x86_64.zip"
-          Compress-Archive -Force -Path @(
-            "target/release/span.exe",
-            "target/release/span-gui.exe",
-            "LICENSE",
-            "README.md",
-            "CHANGELOG.md"
-          ) -DestinationPath $zip
+          Compress-Archive -Force -Path "$stage/*" -DestinationPath $zip
 
           $msi = Get-ChildItem -Path "target/wix" -Filter "span-*-x86_64.msi" |
             Sort-Object LastWriteTime -Descending |

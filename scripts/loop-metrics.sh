@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Span loop Measurer (deterministic, zero LLM tokens).
-# Reads rl_lessons.jsonl + git + src sizes; writes .agents/loop/scoreboard.json
+# Reads the archived pre-simplify lessons + git + src sizes;
+# writes .agents/loop/scoreboard.json
 # and prints a compact human summary. Regenerate anytime; never hand-edit output.
 set -u
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,7 +17,7 @@ def sh(*args):
         return ""
 
 lessons = []
-for line in Path(".agents/loop/rl_lessons.jsonl").read_text().splitlines():
+for line in Path("docs/archive/rl-lessons-pre-simplify.jsonl").read_text().splitlines():
     line = line.strip()
     if line:
         try: lessons.append(json.loads(line))

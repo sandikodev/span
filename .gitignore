@@ -9,3 +9,5 @@
 .agent-bridge/
 
 /dist/
+
+.agents/loop/model-inventory.json
