@@ -86,3 +86,32 @@ fn config_init_human_output_names_path_and_result() {
         .stdout(predicate::str::contains("created"));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn config_init_honors_custom_config_path() {
+    let home = temp_home("init-custom-path");
+    let custom = home.join("nested").join("custom.toml");
+    let output = span_in(&home)
+        .args([
+            "--config",
+            custom.to_str().unwrap(),
+            "config",
+            "init",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "custom-path config init failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = parse_json(&output.stdout);
+    assert_eq!(value["data"]["created"], true);
+    assert_eq!(
+        value["data"]["path"].as_str().unwrap_or_default(),
+        custom.display().to_string()
+    );
+    assert!(custom.exists(), "custom config file must be created");
+    let _ = std::fs::remove_dir_all(&home);
+}

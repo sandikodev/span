@@ -109,8 +109,25 @@ impl AppConfig {
         match fs::symlink_metadata(path) {
             Ok(_) => Ok(false),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Self::default().save_to(path)?;
-                Ok(true)
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+                }
+                let encoded = toml::to_string_pretty(&Self::default())
+                    .map_err(|e| format!("serialize config: {e}"))?;
+                let mut opts = fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                match opts.open(path) {
+                    Ok(mut file) => {
+                        use std::io::Write as _;
+                        file.write_all(encoded.as_bytes())
+                            .map_err(|e| format!("write {}: {e}", path.display()))?;
+                        Ok(true)
+                    }
+                    // Lost a race with another creator: never clobber.
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                    Err(e) => Err(format!("write {}: {e}", path.display())),
+                }
             }
             Err(e) => Err(format!("stat {}: {e}", path.display())),
         }
@@ -168,6 +185,16 @@ pub fn write_secret_file(path: &Path, content: &str) -> std::io::Result<()> {
     })();
     if write_result.is_err() {
         let _ = fs::remove_file(&tmp);
+    } else {
+        // Best-effort parent-directory durability for the rename
+        // (unix): without it a power loss can lose the new file.
+        #[cfg(unix)]
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(dir) = fs::File::open(parent)
+        {
+            let _ = dir.sync_all();
+        }
     }
     write_result
 }
@@ -437,6 +464,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_write_secret_file_rejects_symlink_without_touching_target() {
         let dir =
@@ -448,8 +476,6 @@ mod tests {
         let path = dir.join("secret-link");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &path).unwrap();
-        #[cfg(not(unix))]
-        fs::write(&path, "placeholder\n").unwrap();
 
         assert!(
             write_secret_file(&path, "replaced\n").is_err(),

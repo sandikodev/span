@@ -152,6 +152,15 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   passcode throttle + CSRF/code map caps + weak-passcode floor,
   write_secret_file atomic 0600-at-create + oauth-state corrupt-loud.
 
+
+## Episode 6b — Passcode/corrupt-state honesty (DONE, reward +2 ceiling)
+- [x] Backup rename result reported honestly + unique names + 0600 backup;
+  state parsed before passcode generation; passcode loader: symlink
+  refuse, generate only NotFound/blank, other errors loud;
+  cap boundary now>=deadline; parent-dir fsync; config-init create_new.
+  Gate: 88 passed. Ep7 (sweep mediums): DCR no-evict + bounds/rate-limit,
+  passcode throttle + CSRF/code caps + weak-passcode floor.
+
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)
@@ -159,3 +168,5 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
 - Split app.rs / stack.rs / proxy.rs behind characterization tests
 - proptest invariants (JSONC stripper, redirect URI, OAuth state machine);
   cargo-fuzz targets; mutants baseline ratchet in CI
+
+- Ep4/Ep4b/Ep5/Ep6 audits: confirm+2 (see rl_lessons ep4.5/ep6.5).

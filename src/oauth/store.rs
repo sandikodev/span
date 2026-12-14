@@ -75,39 +75,93 @@ pub struct OAuthStore {
 }
 
 impl OAuthStore {
+    /// Move a corrupt state file aside (unique name, 0600) and build
+    /// the loud error. The backup claim in the message is honest: it
+    /// reports the rename result instead of asserting success.
+    fn corrupt_state_error(state_path: &Path, parse_err: serde_json::Error) -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let backup = state_path.with_extension(format!(
+            "json.corrupt-{}-{}-{nanos}",
+            now_secs(),
+            std::process::id()
+        ));
+        match fs::rename(state_path, &backup) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&backup, fs::Permissions::from_mode(0o600));
+                }
+                format!(
+                    "corrupt OAuth state {} (backed up to {}; restore it manually to recover clients/tokens): {parse_err}",
+                    state_path.display(),
+                    backup.display()
+                )
+            }
+            Err(rename_err) => format!(
+                "corrupt OAuth state {} (backup to {} FAILED: {rename_err}; original file left in place): {parse_err}",
+                state_path.display(),
+                backup.display()
+            ),
+        }
+    }
+
+    /// Load the passcode like the internal key (Ep4 pattern): refuse
+    /// symlinks, generate only on missing/blank, propagate other IO
+    /// errors instead of silently rotating the passcode (which would
+    /// leave previously issued tokens unexpectedly valid/invalid).
+    fn load_or_generate_passcode(path: &Path) -> Result<String, String> {
+        let generate = |path: &Path| -> Result<String, String> {
+            let fresh = generate_passcode();
+            write_secret_file(path, &format!("{fresh}\n"))
+                .map_err(|e| format!("write passcode: {e}"))?;
+            Ok(fresh)
+        };
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "passcode file {} is a symlink; refusing to follow it",
+                    path.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return generate(path),
+            Err(e) => return Err(format!("stat passcode {}: {e}", path.display())),
+        }
+        match fs::read_to_string(path) {
+            Ok(existing) if !existing.trim().is_empty() => Ok(existing.trim().to_string()),
+            Ok(_) => generate(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => generate(path),
+            Err(e) => Err(format!("read passcode {}: {e}", path.display())),
+        }
+    }
+
     pub fn load_or_init(state_dir: &Path) -> Result<Self, String> {
         fs::create_dir_all(state_dir)
             .map_err(|e| format!("create oauth dir {}: {e}", state_dir.display()))?;
 
-        let passcode_path = state_dir.join(".oauth-passcode");
-        let passcode = match fs::read_to_string(&passcode_path) {
-            Ok(existing) if !existing.trim().is_empty() => existing.trim().to_string(),
-            _ => {
-                let fresh = generate_passcode();
-                write_secret_file(&passcode_path, &format!("{fresh}\n"))
-                    .map_err(|e| format!("write passcode: {e}"))?;
-                fresh
-            }
-        };
-
+        // State first: a corrupt state file must fail loudly BEFORE
+        // any passcode generation/rotation can happen (Ep6b).
         let state_path = state_dir.join("oauth-state.json");
         let mut persisted: PersistedState = match fs::read_to_string(&state_path) {
             Ok(text) => match serde_json::from_str(&text) {
                 Ok(parsed) => parsed,
-                Err(e) => {
-                    // Loud failure instead of silently discarding every
-                    // client and token: move the corrupt file aside for
-                    // forensics, then fail so the operator can restore.
-                    let backup = state_path.with_extension(format!("json.corrupt-{}", now_secs()));
-                    let _ = fs::rename(&state_path, &backup);
-                    return Err(format!(
-                        "corrupt OAuth state {} (backed up to {}): {e}",
-                        state_path.display(),
-                        backup.display()
-                    ));
+                Err(parse_err) => {
+                    return Err(Self::corrupt_state_error(&state_path, parse_err));
                 }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => PersistedState::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(Self::corrupt_state_error(
+                    &state_path,
+                    // std::io::Error does not implement serde::de::Error with a
+                    // useful display of the kind; surface kind text directly.
+                    serde_json::Error::io(e),
+                ));
+            }
             Err(e) => return Err(format!("read OAuth state {}: {e}", state_path.display())),
         };
 
@@ -123,6 +177,9 @@ impl OAuthStore {
                 record.issued_at = effective;
             }
         }
+
+        let passcode_path = state_dir.join(".oauth-passcode");
+        let passcode = Self::load_or_generate_passcode(&passcode_path)?;
 
         Ok(Self {
             state_dir: state_dir.to_path_buf(),
@@ -341,7 +398,7 @@ impl OAuthStore {
         }
         let effective = effective_issued_at(&record);
         let deadline = effective.saturating_add(MAX_REFRESH_AGE_SECS);
-        if now > deadline {
+        if now >= deadline {
             self.refresh_tokens.remove(refresh_token);
             let _ = self.save();
             return Err((
@@ -611,6 +668,69 @@ mod tests {
             fs::read_to_string(dir.join(&backups[0])).unwrap(),
             "{not json",
             "backup must preserve the corrupt bytes for forensics"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_or_init_corrupt_state_does_not_rotate_passcode() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-corrupt-order-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("oauth-state.json"), "{not json").unwrap();
+
+        assert!(OAuthStore::load_or_init(&dir).is_err());
+        assert!(
+            !dir.join(".oauth-passcode").exists(),
+            "corrupt state must fail before any passcode generation"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_or_init_unreadable_passcode_fails_without_rotation() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-passcode-io-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let passcode_path = dir.join(".oauth-passcode");
+        fs::write(&passcode_path, [0xff_u8, 0x41]).unwrap();
+
+        assert!(
+            OAuthStore::load_or_init(&dir).is_err(),
+            "non-UTF8 passcode must fail loudly instead of rotating silently"
+        );
+        assert_eq!(
+            fs::read(&passcode_path).unwrap(),
+            vec![0xff_u8, 0x41],
+            "passcode file must be untouched on load failure"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_or_init_corrupt_backup_names_are_unique() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-corrupt-uniq-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("oauth-state.json");
+
+        for _ in 0..2 {
+            fs::write(&state_path, "{not json").unwrap();
+            assert!(OAuthStore::load_or_init(&dir).is_err());
+        }
+        let backups: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("oauth-state.json.corrupt-"))
+            .collect();
+        assert_eq!(
+            backups.len(),
+            2,
+            "each corrupt load must keep its own backup: {backups:?}"
         );
         let _ = fs::remove_dir_all(&dir);
     }
