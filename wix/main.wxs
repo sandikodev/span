@@ -89,7 +89,7 @@
             Icon="ProductICO" />
         <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
         <RegistryValue
-            Root="HKLM"
+            Root="HKCU"
             Key="Software\sandikodev\Span"
             Name="installed"
             Type="integer"
