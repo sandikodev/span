@@ -175,6 +175,18 @@ impl StackState {
 }
 
 fn same_executable(actual: &std::path::Path, expected: &std::path::Path) -> bool {
+    // A running binary replaced on disk shows up in /proc/<pid>/exe
+    // with a trailing " (deleted)"; that process is still the same
+    // executable for state purposes.
+    let actual_str = actual.to_string_lossy();
+    let actual_owned;
+    let actual = match actual_str.strip_suffix(" (deleted)") {
+        Some(stripped) => {
+            actual_owned = std::path::PathBuf::from(stripped);
+            actual_owned.as_path()
+        }
+        None => actual,
+    };
     if actual == expected {
         return true;
     }
@@ -371,6 +383,25 @@ mod tests {
             .count();
         assert_eq!(leftovers, 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_executable_tolerates_deleted_suffix() {
+        use std::path::Path;
+        // A supervisor whose binary was replaced on disk shows
+        // "/path/span (deleted)" in /proc/<pid>/exe — still running.
+        assert!(super::same_executable(
+            Path::new("/tmp/span-bin/span (deleted)"),
+            Path::new("/tmp/span-bin/span")
+        ));
+        assert!(super::same_executable(
+            Path::new("/tmp/span-bin/span"),
+            Path::new("/tmp/span-bin/span")
+        ));
+        assert!(!super::same_executable(
+            Path::new("/tmp/span-bin/other (deleted)"),
+            Path::new("/tmp/span-bin/span")
+        ));
     }
 
     #[test]

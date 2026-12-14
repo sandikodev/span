@@ -17,7 +17,14 @@ fn capture(command: &mut Command) -> Option<String> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=.git/HEAD");
+    // .git/HEAD alone does not change between commits (it holds the
+    // ref name); watch the ref file and packed-refs so the embedded
+    // commit hash is rebuilt after every commit.
+    if std::path::Path::new(".git").exists() {
+        println!("cargo:rerun-if-changed=.git/HEAD");
+        println!("cargo:rerun-if-changed=.git/refs/heads/main");
+        println!("cargo:rerun-if-changed=.git/packed-refs");
+    }
     println!("cargo:rerun-if-env-changed=RUSTC");
 
     let commit = capture(Command::new("git").args(["rev-parse", "--short=12", "HEAD"]))
