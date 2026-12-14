@@ -10,10 +10,6 @@ use std::time::Duration;
 pub enum ResolvedTarget {
     WindowsNative,
     UnixNative,
-    Wsl {
-        distro: String,
-        mirrored_networking: bool,
-    },
 }
 
 impl ResolvedTarget {
@@ -21,17 +17,6 @@ impl ResolvedTarget {
         match self {
             Self::WindowsNative => "Windows (Native)".to_string(),
             Self::UnixNative => unix_native_label(),
-            Self::Wsl {
-                distro,
-                mirrored_networking,
-            } => {
-                let net = if *mirrored_networking {
-                    "mirrored"
-                } else {
-                    "NAT"
-                };
-                format!("WSL: {distro} ({net})")
-            }
         }
     }
 }
@@ -73,7 +58,7 @@ fn unix_native_label() -> String {
 }
 
 pub fn open_external_target(
-    target: &ResolvedTarget,
+    _target: &ResolvedTarget,
     item: &str,
     is_url: bool,
 ) -> Result<(), String> {
@@ -83,14 +68,7 @@ pub fn open_external_target(
     }
 
     if cfg!(target_os = "windows") {
-        let arg = if !is_url
-            && let ResolvedTarget::Wsl { distro, .. } = target
-            && trimmed.starts_with('/')
-        {
-            format!(r"\\wsl.localhost\{distro}{}", trimmed.replace('/', r"\"))
-        } else {
-            trimmed.to_string()
-        };
+        let arg = trimmed.to_string();
 
         let mut cmd = if is_url {
             let mut c = Command::new("rundll32.exe");
@@ -144,165 +122,27 @@ pub struct EnvironmentScan {
     pub recommended: ResolvedTarget,
 }
 
-pub fn parse_wsl_list_utf16(bytes: &[u8]) -> Vec<String> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    let text = if bytes.len() >= 2
-        && bytes.len().is_multiple_of(2)
-        && (bytes.starts_with(&[0xFF, 0xFE]) || bytes.contains(&0))
-    {
-        let start = if bytes.starts_with(&[0xFF, 0xFE]) {
-            2
-        } else {
-            0
-        };
-        let (chunks, _) = bytes[start..].as_chunks::<2>();
-        let units: Vec<u16> = chunks.iter().map(|c| u16::from_le_bytes(*c)).collect();
-        String::from_utf16_lossy(&units)
+pub fn detect_environment(_pref: &TargetPreference) -> EnvironmentScan {
+    // Native-only since the simplify pass: Span runs as a native
+    // binary on the host OS (a Linux binary inside WSL still counts
+    // as UnixNative). Legacy `target = wsl` preferences deserialize
+    // but are ignored here.
+    let recommended = if cfg!(target_os = "windows") {
+        ResolvedTarget::WindowsNative
     } else {
-        String::from_utf8_lossy(bytes).into_owned()
+        ResolvedTarget::UnixNative
     };
-
-    text.lines()
-        .map(|l| l.trim().trim_start_matches('\u{feff}').trim())
-        .filter(|l| !l.is_empty())
-        .map(ToString::to_string)
-        .collect()
-}
-
-pub fn parse_wslconfig_mirrored(ini: &str) -> bool {
-    let mut in_wsl2 = false;
-    for raw_line in ini.lines() {
-        let line = raw_line.split(['#', ';']).next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            in_wsl2 = line[1..line.len() - 1].trim().eq_ignore_ascii_case("wsl2");
-            continue;
-        }
-        if in_wsl2
-            && let Some((k, v)) = line.split_once('=')
-            && k.trim().eq_ignore_ascii_case("networkingMode")
-        {
-            return v.trim().eq_ignore_ascii_case("mirrored");
-        }
-    }
-    false
-}
-
-pub fn detect_wsl_distros() -> Vec<String> {
-    if !cfg!(target_os = "windows") {
-        return Vec::new();
-    }
-    let mut cmd = Command::new("wsl.exe");
-    cmd.args(["-l", "-q"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    match cmd.output() {
-        Ok(out) if out.status.success() => parse_wsl_list_utf16(&out.stdout),
-        _ => Vec::new(),
-    }
-}
-
-pub fn is_wsl_mirrored_on_windows() -> bool {
-    if !cfg!(target_os = "windows") {
-        return false;
-    }
-    let Some(home) = env::var_os("USERPROFILE") else {
-        return false;
-    };
-    let path = Path::new(&home).join(".wslconfig");
-    fs::read_to_string(path)
-        .map(|raw| parse_wslconfig_mirrored(&raw))
-        .unwrap_or(false)
-}
-
-pub fn pick_auto_target<F>(targets: &[ResolvedTarget], has_supergateway: F) -> ResolvedTarget
-where
-    F: Fn(&ResolvedTarget) -> bool,
-{
-    if let Some(wsl) = targets
-        .iter()
-        .find(|t| matches!(t, ResolvedTarget::Wsl { .. }) && has_supergateway(t))
-    {
-        return wsl.clone();
-    }
-    if let Some(native) = targets.iter().find(|t| {
-        matches!(
-            t,
-            ResolvedTarget::WindowsNative | ResolvedTarget::UnixNative
-        ) && has_supergateway(t)
-    }) {
-        return native.clone();
-    }
-    targets
-        .iter()
-        .find(|t| matches!(t, ResolvedTarget::Wsl { .. }))
-        .cloned()
-        .unwrap_or_else(|| targets[0].clone())
-}
-
-pub fn detect_environment(pref: &TargetPreference) -> EnvironmentScan {
-    if !cfg!(target_os = "windows") {
-        return EnvironmentScan {
-            available_targets: vec![ResolvedTarget::UnixNative],
-            recommended: ResolvedTarget::UnixNative,
-        };
-    }
-
-    let mut targets = Vec::new();
-    let distros = detect_wsl_distros();
-    let mirrored = is_wsl_mirrored_on_windows();
-    for distro in &distros {
-        targets.push(ResolvedTarget::Wsl {
-            distro: distro.clone(),
-            mirrored_networking: mirrored,
-        });
-    }
-    targets.push(ResolvedTarget::WindowsNative);
-
-    let recommended = match pref {
-        TargetPreference::Native => ResolvedTarget::WindowsNative,
-        TargetPreference::Wsl(Some(name)) => targets
-            .iter()
-            .find(|t| matches!(t, ResolvedTarget::Wsl { distro, .. } if distro == name))
-            .cloned()
-            .unwrap_or_else(|| targets[0].clone()),
-        TargetPreference::Wsl(None) => targets
-            .iter()
-            .find(|t| matches!(t, ResolvedTarget::Wsl { .. }))
-            .cloned()
-            .unwrap_or(ResolvedTarget::WindowsNative),
-        TargetPreference::Auto => {
-            pick_auto_target(&targets, |t| has_binary_in_target(t, "supergateway"))
-        }
-    };
-
     EnvironmentScan {
-        available_targets: targets,
+        available_targets: vec![recommended.clone()],
         recommended,
     }
 }
 
-pub fn wsl_shell_path_prefix() -> &'static str {
-    "export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | sort -V | tail -n1)/bin:/usr/local/bin:$PATH\""
-}
+/// PATH prefix prepended to login-shell invocations so detection
+/// matches what a user's interactive shell would find (`~/.bun/bin`,
+/// nvm/fnm installs, Homebrew, ...).
+pub const SHELL_PATH_PREFIX: &str = "export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | sort -V | tail -n1)/bin:/usr/local/bin:$PATH\"";
 
-/// Resolve a binary on the selected target and return the path it resolves to.
-///
-/// Uses the same PATH prefix as the supervisor's shell invocations so detection
-/// matches what Span will actually launch (`~/.bun/bin`, `~/.local/bin`, nvm,
-/// fnm, Homebrew, and the inherited `PATH`).
-/// Resolve a program name against explicit PATH dirs, honoring
-/// Windows PATHEXT-style extensions (.exe/.cmd/.bat). This matters
-/// for npm shims: `supergateway` on Windows is a `supergateway.cmd`
-/// file, and CreateProcess will not execute the extensionless JS
-/// entry directly — while `where.exe` happily reports it found.
 pub fn resolve_in_dirs(program: &str, dirs: &[PathBuf]) -> PathBuf {
     let as_is = PathBuf::from(program);
     if program.contains('/') || program.contains('\\') {
@@ -412,7 +252,7 @@ pub fn command_for_program(program: &Path) -> Command {
 
 pub fn resolve_binary_in_target(target: &ResolvedTarget, bin: &str) -> Option<String> {
     let quoted_bin = crate::platform::preflight::shell_quote(bin);
-    let script = format!("{}; command -v {quoted_bin}", wsl_shell_path_prefix());
+    let script = format!("{SHELL_PATH_PREFIX}; command -v {quoted_bin}");
     let output = match target {
         ResolvedTarget::WindowsNative => {
             let mut cmd = Command::new("where.exe");
@@ -425,16 +265,6 @@ pub fn resolve_binary_in_target(target: &ResolvedTarget, bin: &str) -> Option<St
             cmd.output()
         }
         ResolvedTarget::UnixNative => Command::new("bash").args(["-lc", &script]).output(),
-        ResolvedTarget::Wsl { distro, .. } => {
-            let mut cmd = Command::new("wsl.exe");
-            cmd.args(["-d", distro, "--", "bash", "-lc", &script]);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            cmd.output()
-        }
     };
 
     let output = output.ok()?;
@@ -450,24 +280,6 @@ pub fn resolve_binary_in_target(target: &ResolvedTarget, bin: &str) -> Option<St
 
 pub fn has_binary_in_target(target: &ResolvedTarget, bin: &str) -> bool {
     resolve_binary_in_target(target, bin).is_some()
-}
-
-pub fn windows_path_to_wsl(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    let bytes = s.as_bytes();
-    if bytes.len() >= 3 && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
-        let drive = (bytes[0] as char).to_ascii_lowercase();
-        let rest = s[3..].replace('\\', "/");
-        return format!("/mnt/{drive}/{rest}");
-    }
-    if let Some(stripped) = s
-        .strip_prefix(r"\\wsl.localhost\")
-        .or_else(|| s.strip_prefix(r"\\wsl$\"))
-        && let Some((_distro, rest)) = stripped.split_once('\\')
-    {
-        return format!("/{}", rest.replace('\\', "/"));
-    }
-    s.replace('\\', "/")
 }
 
 pub fn check_loopback_port_free(port: u16) -> bool {
@@ -520,67 +332,6 @@ fn extract_local_port(url: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_parse_wsl_list_utf16_handles_bom_nulls_and_blank_lines() {
-        let mut raw = vec![0xFFu8, 0xFE];
-        for unit in "Ubuntu\r\n\r\nUbuntu-24.04\r\n".encode_utf16() {
-            raw.extend_from_slice(&unit.to_le_bytes());
-        }
-        assert_eq!(
-            parse_wsl_list_utf16(&raw),
-            vec!["Ubuntu".to_string(), "Ubuntu-24.04".to_string()]
-        );
-    }
-
-    #[test]
-    fn test_parse_wslconfig_mirrored() {
-        let mirrored = "[wsl2]\nmemory=4GB\nnetworkingMode=mirrored\n";
-        assert!(parse_wslconfig_mirrored(mirrored));
-        let nat = "[wsl2]\nnetworkingMode=nat\n";
-        assert!(!parse_wslconfig_mirrored(nat));
-        assert!(!parse_wslconfig_mirrored(
-            "[experimental]\nnetworkingMode=mirrored\n"
-        ));
-    }
-
-    #[test]
-    fn test_windows_path_to_wsl() {
-        assert_eq!(
-            windows_path_to_wsl(Path::new(r"C:\Users\demo\servers.json")),
-            "/mnt/c/Users/demo/servers.json"
-        );
-        assert_eq!(
-            windows_path_to_wsl(Path::new(r"\\wsl.localhost\Ubuntu\home\demo\servers.json")),
-            "/home/demo/servers.json"
-        );
-    }
-
-    #[test]
-    fn test_auto_target_skips_utility_distro_without_supergateway() {
-        let targets = vec![
-            ResolvedTarget::Wsl {
-                distro: "docker-desktop".into(),
-                mirrored_networking: true,
-            },
-            ResolvedTarget::Wsl {
-                distro: "Ubuntu".into(),
-                mirrored_networking: true,
-            },
-            ResolvedTarget::WindowsNative,
-        ];
-        let picked = pick_auto_target(
-            &targets,
-            |t| matches!(t, ResolvedTarget::Wsl { distro, .. } if distro == "Ubuntu"),
-        );
-        assert_eq!(
-            picked,
-            ResolvedTarget::Wsl {
-                distro: "Ubuntu".into(),
-                mirrored_networking: true
-            }
-        );
-    }
 
     #[test]
     fn test_resolve_in_dirs_ignores_cwd_bare_file() {

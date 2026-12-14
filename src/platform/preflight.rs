@@ -1,7 +1,7 @@
 use crate::config::{AppConfig, ServerEndpoint, parse_servers_json};
 use crate::platform::detect::{
-    ResolvedTarget, check_loopback_port_free, check_tcp_reachable, parse_upstream_urls,
-    windows_path_to_wsl, wsl_shell_path_prefix,
+    ResolvedTarget, SHELL_PATH_PREFIX, check_loopback_port_free, check_tcp_reachable,
+    parse_upstream_urls,
 };
 use std::fs;
 use std::path::Path;
@@ -26,7 +26,6 @@ pub struct PreflightItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreflightReport {
     pub items: Vec<PreflightItem>,
-    pub use_windows_cloudflared_fallback: bool,
     pub endpoints: Vec<ServerEndpoint>,
 }
 
@@ -47,7 +46,6 @@ pub struct CmdResult {
 pub enum TargetEnv {
     WindowsNative,
     UnixNative,
-    Wsl(String),
 }
 
 impl From<&ResolvedTarget> for TargetEnv {
@@ -55,7 +53,6 @@ impl From<&ResolvedTarget> for TargetEnv {
         match value {
             ResolvedTarget::WindowsNative => Self::WindowsNative,
             ResolvedTarget::UnixNative => Self::UnixNative,
-            ResolvedTarget::Wsl { distro, .. } => Self::Wsl(distro.clone()),
         }
     }
 }
@@ -86,40 +83,14 @@ impl CommandRunner for OsCommandRunner {
             }
             TargetEnv::UnixNative => {
                 let quoted = shell_join(program, args);
-                let script = format!("{}; {quoted}", wsl_shell_path_prefix());
+                let script = format!("{SHELL_PATH_PREFIX}; {quoted}");
                 to_cmd_result(Command::new("bash").args(["-lc", &script]).output())
-            }
-            TargetEnv::Wsl(distro) => {
-                let quoted = shell_join(program, args);
-                let script = format!("{}; {quoted}", wsl_shell_path_prefix());
-                let mut cmd = Command::new("wsl.exe");
-                cmd.args(["-d", distro, "--", "bash", "-lc", &script]);
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x0800_0000);
-                }
-                to_cmd_result(cmd.output())
             }
         }
     }
 
-    fn read_file(&self, target: &TargetEnv, path: &Path) -> Result<String, String> {
-        match target {
-            TargetEnv::Wsl(distro) => {
-                if let Ok(local) = fs::read_to_string(path) {
-                    return Ok(local);
-                }
-                let wsl_path = windows_path_to_wsl(path);
-                let res = self.run(&TargetEnv::Wsl(distro.clone()), "cat", &[&wsl_path]);
-                if res.ok {
-                    Ok(res.stdout)
-                } else {
-                    Err(res.stderr.trim().to_string())
-                }
-            }
-            _ => fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display())),
-        }
+    fn read_file(&self, _target: &TargetEnv, path: &Path) -> Result<String, String> {
+        fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn is_port_free(&self, port: u16) -> bool {
@@ -179,7 +150,6 @@ pub fn run_preflight(
 ) -> PreflightReport {
     let mut items = Vec::new();
     let target_env = TargetEnv::from(target);
-    let mut use_windows_cloudflared_fallback = false;
     let mut endpoints = Vec::new();
 
     // 1. JS runtime check (node or bun)
@@ -241,64 +211,29 @@ pub fn run_preflight(
         });
     }
 
-    // 3. cloudflared check (+ WSL2 NAT fallback handling)
+    // 3. cloudflared check
     let cf_res = runner.run(&target_env, "cloudflared", &["--version"]);
-    match target {
-        ResolvedTarget::Wsl {
-            mirrored_networking: false,
-            ..
-        } => {
-            let win_cf = runner.run(&TargetEnv::WindowsNative, "cloudflared", &["--version"]);
-            if win_cf.ok {
-                use_windows_cloudflared_fallback = true;
-                items.push(PreflightItem {
-                    name: "cloudflared (WSL NAT fallback)".into(),
-                    status: CheckStatus::Warning,
-                    detail: format!(
-                        "WSL2 is in NAT mode; using Windows cloudflared ({})",
-                        first_line(&win_cf.stdout)
-                    ),
-                    remediation: Some(
-                        "Optional: set networkingMode=mirrored in %USERPROFILE%\\.wslconfig to run cloudflared inside WSL."
-                            .into(),
-                    ),
-                });
-            } else {
-                items.push(PreflightItem {
-                    name: "cloudflared".into(),
-                    status: CheckStatus::Error,
-                    detail: "WSL2 is in NAT mode (WSL cannot reach Windows 127.0.0.1 supergateway) and Windows cloudflared is not installed".into(),
-                    remediation: Some("Either add `networkingMode=mirrored` under `[wsl2]` in %USERPROFILE%\\.wslconfig (then `wsl --shutdown`) or install cloudflared on Windows (`winget install Cloudflare.cloudflared`).".into()),
-                });
-            }
-        }
-        _ => {
-            if cf_res.ok {
-                items.push(PreflightItem {
-                    name: "cloudflared".into(),
-                    status: CheckStatus::Ok,
-                    detail: first_line(&cf_res.stdout),
-                    remediation: None,
-                });
-            } else {
-                items.push(PreflightItem {
-                    name: "cloudflared".into(),
-                    status: CheckStatus::Error,
-                    detail: non_empty(&cf_res.stderr, "cloudflared not found"),
-                    remediation: Some(
-                        "Run `span setup --install-missing` (pinned cloudflared, digest-verified), or install cloudflared manually."
-                            .into(),
-                    ),
-                });
-            }
-        }
+    if cf_res.ok {
+        items.push(PreflightItem {
+            name: "cloudflared".into(),
+            status: CheckStatus::Ok,
+            detail: first_line(&cf_res.stdout),
+            remediation: None,
+        });
+    } else {
+        items.push(PreflightItem {
+            name: "cloudflared".into(),
+            status: CheckStatus::Error,
+            detail: non_empty(&cf_res.stderr, "cloudflared not found"),
+            remediation: Some(
+                "Run `span setup --install-missing` (pinned cloudflared, digest-verified), or install cloudflared manually."
+                    .into(),
+            ),
+        });
     }
 
     // 4. servers.json read, parse, and `supergateway --checkConfig`
-    let cfg_path_str = match target {
-        ResolvedTarget::Wsl { .. } => windows_path_to_wsl(&cfg.config_path),
-        _ => cfg.config_path.to_string_lossy().into_owned(),
-    };
+    let cfg_path_str = cfg.config_path.to_string_lossy().into_owned();
     match runner.read_file(&target_env, &cfg.config_path) {
         Ok(raw) => {
             match parse_servers_json(&raw) {
@@ -432,11 +367,7 @@ pub fn run_preflight(
         });
     }
 
-    PreflightReport {
-        items,
-        use_windows_cloudflared_fallback,
-        endpoints,
-    }
+    PreflightReport { items, endpoints }
 }
 
 fn first_line(s: &str) -> String {
@@ -470,7 +401,6 @@ mod tests {
             let tkey = match target {
                 TargetEnv::WindowsNative => "win",
                 TargetEnv::UnixNative => "unix",
-                TargetEnv::Wsl(_) => "wsl",
             };
             let cmd_key = format!("{program} {}", args.join(" "));
             self.cmds
@@ -563,75 +493,6 @@ mod tests {
             .find(|i| i.name == "cloudflared")
             .unwrap();
         assert_eq!(cf.status, CheckStatus::Error);
-    }
-
-    #[test]
-    fn test_preflight_wsl_nat_mode_falls_back_to_windows_cloudflared_or_fails() {
-        let mut cmds = HashMap::new();
-        cmds.insert(
-            ("wsl".into(), "bun --version".into()),
-            CmdResult {
-                ok: true,
-                stdout: "1.3.0".into(),
-                stderr: "".into(),
-            },
-        );
-        cmds.insert(
-            ("wsl".into(), "supergateway --version".into()),
-            CmdResult {
-                ok: true,
-                stdout: "4.5.0".into(),
-                stderr: "".into(),
-            },
-        );
-        cmds.insert(
-            (
-                "wsl".into(),
-                "supergateway --config /tmp/servers.json --checkConfig".into(),
-            ),
-            CmdResult {
-                ok: true,
-                stdout: "valid".into(),
-                stderr: "".into(),
-            },
-        );
-        let mut files = HashMap::new();
-        files.insert(PathBuf::from("/tmp/servers.json"), r#"{"outputTransport":"streamableHttp","mcpServers":{"a":{"path":"/","command":"echo"}}}"#.into());
-
-        let target = ResolvedTarget::Wsl {
-            distro: "Ubuntu".into(),
-            mirrored_networking: false,
-        };
-
-        // Without Windows cloudflared -> error with .wslconfig remediation
-        let runner_no_win_cf = FakeRunner {
-            cmds: cmds.clone(),
-            files: files.clone(),
-            free_ports: vec![8000],
-            reachable_ports: vec![],
-        };
-        let rep_err = run_preflight(&base_cfg(), &target, &runner_no_win_cf);
-        assert!(rep_err.has_errors());
-        assert!(!rep_err.use_windows_cloudflared_fallback);
-
-        // With Windows cloudflared -> fallback warning, no hard error
-        cmds.insert(
-            ("win".into(), "cloudflared --version".into()),
-            CmdResult {
-                ok: true,
-                stdout: "cloudflared version 2026.12.0".into(),
-                stderr: "".into(),
-            },
-        );
-        let runner_win_cf = FakeRunner {
-            cmds,
-            files,
-            free_ports: vec![8000],
-            reachable_ports: vec![],
-        };
-        let rep_ok = run_preflight(&base_cfg(), &target, &runner_win_cf);
-        assert!(!rep_ok.has_errors());
-        assert!(rep_ok.use_windows_cloudflared_fallback);
     }
 
     #[test]

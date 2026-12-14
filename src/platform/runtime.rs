@@ -851,50 +851,6 @@ pub fn install_missing<F: FnMut(&str)>(mut progress: F) -> Result<Vec<String>, S
     Ok(installed)
 }
 
-/// Paths `span uninstall` would remove: managed runtimes always,
-/// plus the whole Span config dir (state, tokens, passcodes, keys)
-/// only when purging.
-pub fn uninstall_plan(managed: &Path, config_dir: &Path, purge: bool) -> Vec<PathBuf> {
-    let mut plan = vec![managed.to_path_buf()];
-    if purge {
-        plan.push(config_dir.to_path_buf());
-    }
-    plan
-}
-
-/// Total size of regular files under `path` (symlinks not followed).
-pub fn dir_size_bytes(path: &Path) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if meta.is_dir() {
-        fs::read_dir(path)
-            .map(|entries| {
-                entries
-                    .filter_map(|e| e.ok())
-                    .map(|e| dir_size_bytes(&e.path()))
-                    .sum()
-            })
-            .unwrap_or(0)
-    } else if meta.is_file() {
-        meta.len()
-    } else {
-        0
-    }
-}
-
-/// Remove Span-managed data. Without purge: only the managed
-/// runtimes root. With purge: also the entire config dir.
-pub fn remove_span_data(purge: bool) -> Result<Vec<PathBuf>, String> {
-    let plan = uninstall_plan(&managed_root(), &default_app_dir(), purge);
-    for path in &plan {
-        if path.symlink_metadata().is_ok() {
-            fs::remove_dir_all(path).map_err(|e| format!("remove {}: {e}", path.display()))?;
-        }
-    }
-    Ok(plan)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

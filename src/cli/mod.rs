@@ -29,7 +29,7 @@ pub const EXIT_USAGE: u8 = 2;
     name = "span",
     version,
     about = "Local-first native bridge connecting your devices, MCP servers, and AI workflows",
-    after_help = "Examples:\n  span setup --install-missing   first run on a clean machine (downloads pinned runtimes)\n  span start                     start stack + tunnel (prints the public URL)\n  span status                    is it running? which URL?\n  span tunnel login              Cloudflare sign-in for named tunnels\n  span uninstall --dry-run       preview cleanup of managed runtimes\n\nNo command = desktop GUI (needs a display; headless hosts use the commands above).",
+    after_help = "Examples:\n  span setup --install-missing   first run on a clean machine (downloads pinned runtimes)\n  span start                     start stack + tunnel (prints the public URL)\n  span status                    is it running? which URL?\n  span tunnel login              Cloudflare sign-in for named tunnels\n\nNo command = desktop GUI (needs a display; headless hosts use the commands above).",
     propagate_version = true
 )]
 pub struct Cli {
@@ -102,18 +102,6 @@ pub enum Command {
         #[arg(short, long)]
         follow: bool,
     },
-    /// Remove Span-managed runtimes (and, with --purge --yes, all user data)
-    Uninstall {
-        /// Only print what would be removed
-        #[arg(long)]
-        dry_run: bool,
-        /// Also remove the config dir (state, tokens, passcodes)
-        #[arg(long)]
-        purge: bool,
-        /// Confirm purge without prompting (required with --purge)
-        #[arg(long)]
-        yes: bool,
-    },
     /// Cloudflare Tunnel helpers (browser login for named tunnels)
     Tunnel {
         #[command(subcommand)]
@@ -161,7 +149,6 @@ impl Cli {
             Some(Command::Config { .. }) => "config",
             Some(Command::Setup { .. }) => "setup",
             Some(Command::Tunnel { .. }) => "tunnel",
-            Some(Command::Uninstall { .. }) => "uninstall",
             Some(Command::Ui { .. }) => "ui",
             Some(Command::Supervise) => "supervise",
         }
@@ -241,11 +228,6 @@ fn dispatch(cli: &Cli) -> Result<u8, CliError> {
         Some(Command::Restart { force }) => lifecycle::restart(cli, *force),
         Some(Command::Logs { lines, follow }) => lifecycle::logs(cli, *lines, *follow),
         Some(Command::Setup { install_missing }) => inspect::setup(cli, *install_missing),
-        Some(Command::Uninstall {
-            dry_run,
-            purge,
-            yes,
-        }) => inspect::uninstall(cli, *dry_run, *purge, *yes),
         Some(Command::Tunnel { action }) => match action {
             TunnelAction::Login => inspect::tunnel_login(cli),
         },

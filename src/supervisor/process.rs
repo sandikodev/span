@@ -1,5 +1,5 @@
-use crate::platform::preflight::{TargetEnv, shell_join, shell_quote};
-use crate::platform::wsl_shell_path_prefix;
+use crate::platform::SHELL_PATH_PREFIX;
+use crate::platform::preflight::{TargetEnv, shell_join};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,9 +64,6 @@ impl Drop for WinJob {
 }
 
 pub struct ManagedProcess {
-    target: TargetEnv,
-    wsl_run_id: Option<String>,
-    wsl_pid_file: Option<String>,
     #[cfg(windows)]
     win_job: Option<WinJob>,
     stdin: Option<ChildStdin>,
@@ -81,8 +78,6 @@ impl ManagedProcess {
         F: Fn(bool, String) + Send + Sync + 'static,
         E: Fn(Option<i32>) + Send + Sync + 'static,
     {
-        let mut wsl_run_id = None;
-        let mut wsl_pid_file = None;
         let mut cmd = match &spec.target {
             TargetEnv::WindowsNative => {
                 let resolved = crate::platform::detect::resolve_program_on_path(&spec.program);
@@ -110,7 +105,7 @@ impl ManagedProcess {
             TargetEnv::UnixNative => {
                 let arg_refs: Vec<&str> = spec.args.iter().map(String::as_str).collect();
                 let quoted = shell_join(&spec.program, &arg_refs);
-                let script = format!("{}; exec {quoted}", wsl_shell_path_prefix());
+                let script = format!("{SHELL_PATH_PREFIX}; exec {quoted}");
                 let mut c = Command::new("bash");
                 c.args(["-lc", &script]);
                 for (k, v) in &spec.env {
@@ -125,34 +120,6 @@ impl ManagedProcess {
                             Ok(())
                         });
                     }
-                }
-                c
-            }
-            TargetEnv::Wsl(distro) => {
-                let run_id = format!("sgtray_{}_{}", std::process::id(), rand::random::<u32>());
-                let tag = format!("/tmp/{run_id}.pid");
-                wsl_run_id = Some(run_id.clone());
-                wsl_pid_file = Some(tag.clone());
-
-                let arg_refs: Vec<&str> = spec.args.iter().map(String::as_str).collect();
-                let quoted = shell_join(&spec.program, &arg_refs);
-                let mut exports = format!("export SG_TRAY_RUN_ID={}; ", shell_quote(&run_id));
-                for (k, v) in &spec.env {
-                    exports.push_str(&format!("export {}={}; ", k, shell_quote(v)));
-                }
-                // Use setsid when available so the spawned command owns its PGID and entire descendant tree.
-                let inner_cmd = format!("echo $$ > {tag}; exec {quoted}");
-                let script = format!(
-                    "{}; {exports}if command -v setsid >/dev/null 2>&1; then exec setsid bash -c {}; else {inner_cmd}; fi",
-                    wsl_shell_path_prefix(),
-                    shell_quote(&inner_cmd),
-                );
-                let mut c = Command::new("wsl.exe");
-                c.args(["-d", distro, "--", "bash", "-lc", &script]);
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    c.creation_flags(0x0800_0000);
                 }
                 c
             }
@@ -233,9 +200,6 @@ impl ManagedProcess {
         }
 
         Ok(Self {
-            target: spec.target,
-            wsl_run_id,
-            wsl_pid_file,
             #[cfg(windows)]
             win_job,
             stdin,
@@ -256,29 +220,6 @@ impl ManagedProcess {
     pub fn stop(&mut self) {
         // Closing stdin first gives `supergateway` an immediate clean shutdown signal.
         drop(self.stdin.take());
-
-        if let (TargetEnv::Wsl(distro), Some(run_id), Some(pid_file)) =
-            (&self.target, &self.wsl_run_id, &self.wsl_pid_file)
-        {
-            let q_id = shell_quote(run_id);
-            let q_file = shell_quote(pid_file);
-            let script = format!(
-                "if [ -f {q_file} ]; then p=$(cat {q_file} 2>/dev/null); [ -n \"$p\" ] && {{ kill -TERM -$p 2>/dev/null || true; kill -TERM $p 2>/dev/null || true; }}; fi; \
-                 for d in /proc/[0-9]*/environ; do grep -qz \"SG_TRAY_RUN_ID={run_id}\" \"$d\" 2>/dev/null && {{ pid=\"${{d#/proc/}}\"; pid=\"${{pid%%/environ}}\"; kill -TERM \"$pid\" 2>/dev/null || true; }}; done; \
-                 sleep 0.25; \
-                 if [ -f {q_file} ]; then p=$(cat {q_file} 2>/dev/null); [ -n \"$p\" ] && {{ kill -KILL -$p 2>/dev/null || true; kill -KILL $p 2>/dev/null || true; }}; fi; \
-                 for d in /proc/[0-9]*/environ; do grep -qz \"SG_TRAY_RUN_ID={run_id}\" \"$d\" 2>/dev/null && {{ pid=\"${{d#/proc/}}\"; pid=\"${{pid%%/environ}}\"; kill -KILL \"$pid\" 2>/dev/null || true; }}; done; \
-                 rm -f {q_file} || true; : {q_id}"
-            );
-            let mut c = Command::new("wsl.exe");
-            c.args(["-d", distro, "--", "bash", "-lc", &script]);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(0x0800_0000);
-            }
-            let _ = c.output();
-        }
 
         let pid_opt = {
             let guard = self.child.lock().unwrap();

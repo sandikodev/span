@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::platform::ResolvedTarget;
-use crate::platform::detect::{check_tcp_reachable, windows_path_to_wsl};
+use crate::platform::detect::check_tcp_reachable;
 use crate::platform::preflight::{PreflightReport, TargetEnv};
 use crate::supervisor::process::{CommandSpec, ManagedProcess};
 use std::collections::VecDeque;
@@ -230,10 +230,7 @@ impl StackController {
     fn start_supergateway(&self, cfg: &AppConfig, target: &ResolvedTarget) -> Result<(), String> {
         self.stop_service(ServiceId::Supergateway);
         let target_env = TargetEnv::from(target);
-        let cfg_arg = match target {
-            ResolvedTarget::Wsl { .. } => windows_path_to_wsl(&cfg.config_path),
-            _ => cfg.config_path.to_string_lossy().into_owned(),
-        };
+        let cfg_arg = cfg.config_path.to_string_lossy().into_owned();
 
         let mut args = vec![
             "--config".to_string(),
@@ -330,7 +327,7 @@ impl StackController {
         &self,
         cfg: &AppConfig,
         target: &ResolvedTarget,
-        preflight: &PreflightReport,
+        _preflight: &PreflightReport,
     ) -> Result<(), String> {
         if cfg.tunnel_provider != "cloudflared" {
             return Err(format!(
@@ -342,11 +339,7 @@ impl StackController {
         self.stop_service(ServiceId::Tunnel);
         let upstream_port = cfg.supergateway_port;
 
-        let tunnel_target = if preflight.use_windows_cloudflared_fallback {
-            TargetEnv::WindowsNative
-        } else {
-            TargetEnv::from(target)
-        };
+        let tunnel_target = TargetEnv::from(target);
 
         let named_mode = cfg.tunnel_token_file.is_some();
         let args = tunnel_args(cfg, upstream_port);
@@ -646,7 +639,6 @@ mod tests {
         let report = crate::platform::preflight::PreflightReport {
             endpoints: Vec::new(),
             items: Vec::new(),
-            use_windows_cloudflared_fallback: false,
         };
         let err = controller
             .start_tunnel(

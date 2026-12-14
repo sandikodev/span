@@ -9,6 +9,9 @@ pub enum TargetPreference {
     #[default]
     Auto,
     Native,
+    /// Legacy only: WSL targets were removed in the simplify pass.
+    /// Kept so pre-existing config files still deserialize; always
+    /// treated as a native target now.
     Wsl(Option<String>),
 }
 

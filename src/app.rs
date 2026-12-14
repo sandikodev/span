@@ -1,6 +1,5 @@
-use crate::config::{AppConfig, TargetPreference, starter_servers_json};
+use crate::config::{AppConfig, TargetPreference};
 use crate::embedded_icon_png;
-use crate::platform::preflight::shell_quote;
 use crate::platform::{
     CheckStatus, EnvironmentScan, OsCommandRunner, PreflightReport, ResolvedTarget,
     detect_environment, open_external_target, run_preflight,
@@ -197,10 +196,7 @@ impl SpanApp {
         if !self.has_multiple_targets() || self.selected_target_idx == 0 {
             self.config.target = TargetPreference::Auto;
         } else {
-            self.config.target = match self.current_target() {
-                ResolvedTarget::Wsl { distro, .. } => TargetPreference::Wsl(Some(distro)),
-                _ => TargetPreference::Native,
-            };
+            self.config.target = TargetPreference::Native;
         }
         if save_to_disk {
             self.config.save()?;
@@ -258,47 +254,12 @@ impl SpanApp {
     }
 
     fn create_starter_config(&mut self) {
-        let target = self.current_target();
-        let os_hint = match target {
-            ResolvedTarget::WindowsNative => "windows",
-            _ => "linux",
-        };
         let target_path = if self.config_path_input.trim().is_empty() {
             crate::config::default_servers_json_path()
         } else {
             PathBuf::from(self.config_path_input.trim())
         };
-        let content = starter_servers_json(os_hint);
-        let raw_str = target_path.to_string_lossy();
-
-        let write_res = if let ResolvedTarget::Wsl { distro, .. } = &target
-            && raw_str.starts_with('/')
-        {
-            let q_path = shell_quote(&raw_str);
-            let q_body = shell_quote(&content);
-            let script = format!(
-                "mkdir -p \"$(dirname {q_path})\" && set -C && printf '%s' {q_body} > {q_path}"
-            );
-            let mut cmd = std::process::Command::new("wsl.exe");
-            cmd.args(["-d", distro, "--", "bash", "-lc", &script]);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            cmd.output()
-                .map_err(|e| format!("wsl.exe failed: {e}"))
-                .and_then(|o| {
-                    if o.status.success() {
-                        Ok(())
-                    } else {
-                        Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
-                    }
-                })
-        } else {
-            // Native: route through the create-new writer so a racing
-            // creator or planted symlink is never clobbered/followed
-            // (the `content` variable above serves the WSL branch).
+        let write_res =
             match crate::config::AppConfig::write_starter_servers_if_missing(&target_path) {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(format!(
@@ -306,8 +267,7 @@ impl SpanApp {
                     target_path.display()
                 )),
                 Err(e) => Err(e),
-            }
-        };
+            };
 
         match write_res {
             Ok(()) => {
@@ -577,20 +537,9 @@ impl App for SpanApp {
                         })
                         .map(|i| i + 1)
                         .unwrap_or(0),
-                    TargetPreference::Wsl(Some(name)) => scan
-                        .available_targets
-                        .iter()
-                        .position(
-                            |t| matches!(t, ResolvedTarget::Wsl { distro, .. } if distro == name),
-                        )
-                        .map(|i| i + 1)
-                        .unwrap_or(0),
-                    TargetPreference::Wsl(None) => scan
-                        .available_targets
-                        .iter()
-                        .position(|t| matches!(t, ResolvedTarget::Wsl { .. }))
-                        .map(|i| i + 1)
-                        .unwrap_or(0),
+                    // Legacy WSL preferences deserialize but are
+                    // treated as Auto (native-only since simplify).
+                    TargetPreference::Wsl(_) => 0,
                 };
                 self.scan = scan;
             }
@@ -988,14 +937,7 @@ impl SpanApp {
             })
             .unwrap_or_else(|| format!(":{sg_port}"));
 
-        let tunnel_note = if preflight
-            .as_ref()
-            .is_some_and(|r| r.use_windows_cloudflared_fallback)
-        {
-            "trycloudflare · Win fallback".to_string()
-        } else {
-            "trycloudflare".to_string()
-        };
+        let tunnel_note = "trycloudflare".to_string();
 
         ui.card().w_fill().p(12).gap(8).children(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
