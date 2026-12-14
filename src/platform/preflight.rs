@@ -170,7 +170,7 @@ pub fn run_preflight(
             Some(major) if major < 20 => (
                 CheckStatus::Warning,
                 Some(
-                    "Run `span setup --install-missing` for pinned Node 22, or upgrade Node to >= 20."
+                    "Upgrade Node to >= 20, or use a bundled release archive (pinned Node 22)."
                         .to_string(),
                 ),
             ),
@@ -187,7 +187,7 @@ pub fn run_preflight(
             name: "JS Runtime".into(),
             status: CheckStatus::Error,
             detail: "Neither node nor bun was found in PATH".into(),
-            remediation: Some("Run `span setup --install-missing` (pinned, integrity-checked), or install Node.js >= 20 / Bun manually.".into()),
+            remediation: Some("Install Node.js >= 20 or Bun manually, or use a bundled release archive (pinned Node 22).".into()),
         });
     }
 
@@ -206,7 +206,7 @@ pub fn run_preflight(
             status: CheckStatus::Error,
             detail: non_empty(&sg_res.stderr, "supergateway command not found"),
             remediation: Some(
-                "Run `span setup --install-missing` (pinned supergateway@4.4.0, integrity-verified), or install supergateway manually."
+                "Install supergateway 4.4.0 manually (`npm install -g supergateway@4.4.0`), or use a bundled release archive."
                     .into(),
             ),
         });
@@ -227,8 +227,7 @@ pub fn run_preflight(
             status: CheckStatus::Error,
             detail: non_empty(&cf_res.stderr, "cloudflared not found"),
             remediation: Some(
-                "Run `span setup --install-missing` (pinned cloudflared, digest-verified), or install cloudflared manually."
-                    .into(),
+                "Install cloudflared manually, or use a bundled release archive.".into(),
             ),
         });
     }

@@ -86,7 +86,7 @@ impl ManagedProcess {
                 // not actually on PATH (or in a managed dir).
                 if !resolved.is_absolute() {
                     return Err(format!(
-                        "program not found in PATH: {} (install it or run `span setup --install-missing`)",
+                        "program not found in PATH: {} (install it manually or use a bundled release archive)",
                         spec.program
                     ));
                 }

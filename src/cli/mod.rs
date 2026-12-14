@@ -33,7 +33,7 @@ pub const EXIT_USAGE: u8 = 2;
     name = "span",
     version,
     about = "Local-first native bridge connecting your devices, MCP servers, and AI workflows",
-    after_help = "Examples:\n  span setup --install-missing   first run on a clean machine (downloads pinned runtimes)\n  span start                     start stack + tunnel (prints the public URL)\n  span status                    is it running? which URL?\n  span tunnel login              Cloudflare sign-in for named tunnels\n\nNo command = desktop GUI (needs a display; headless hosts use the commands above).",
+    after_help = "Examples:\n  span setup                     report runtime component detection\n  span start                     start stack + tunnel (prints the public URL)\n  span status                    is it running? which URL?\n  span tunnel login              Cloudflare sign-in for named tunnels\n\nNo command = desktop GUI (needs a display; headless hosts use the commands above).",
     propagate_version = true
 )]
 pub struct Cli {
@@ -111,13 +111,10 @@ pub enum Command {
         #[command(subcommand)]
         action: TunnelAction,
     },
-    /// Detect required components (Node/Bun, supergateway, cloudflared)
-    /// and optionally download missing ones (managed, integrity-checked)
-    Setup {
-        /// Download and install any missing components
-        #[arg(long)]
-        install_missing: bool,
-    },
+    /// Detect required components (Node/Bun, supergateway, cloudflared).
+    /// Report-only: runtimes ship bundled in release archives, or use
+    /// your own system installs.
+    Setup,
     /// Inspect or initialize Span configuration
     Config {
         #[command(subcommand)]
@@ -151,7 +148,7 @@ impl Cli {
             Some(Command::Restart { .. }) => "restart",
             Some(Command::Logs { .. }) => "logs",
             Some(Command::Config { .. }) => "config",
-            Some(Command::Setup { .. }) => "setup",
+            Some(Command::Setup) => "setup",
             Some(Command::Tunnel { .. }) => "tunnel",
             Some(Command::Ui { .. }) => "ui",
             Some(Command::Supervise) => "supervise",
@@ -231,7 +228,7 @@ fn dispatch(cli: &Cli) -> Result<u8, CliError> {
         Some(Command::Stop { force }) => lifecycle::stop(cli, *force),
         Some(Command::Restart { force }) => lifecycle::restart(cli, *force),
         Some(Command::Logs { lines, follow }) => lifecycle::logs(cli, *lines, *follow),
-        Some(Command::Setup { install_missing }) => setup::setup(cli, *install_missing),
+        Some(Command::Setup) => setup::setup(cli),
         Some(Command::Tunnel { action }) => match action {
             TunnelAction::Login => lifecycle::tunnel_login(cli),
         },

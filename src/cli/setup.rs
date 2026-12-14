@@ -1,33 +1,16 @@
-//! `setup` command: report (and optionally install) runtime components.
+//! `span setup`: report component detection. Span distributes
+//! runtimes bundled in the release archives (version-pinned at
+//! packaging time); system installs are respected as-is. Missing
+//! components are reported loudly, never downloaded at runtime.
 
 use super::{Cli, CliError, EXIT_OK};
 use crate::output::{self};
 
-/// `span setup`: report component detection; with --install-missing,
-/// download missing components (pinned + checksum-verified) into the
-/// Span-managed runtime dir — no system package manager required.
-pub fn setup(cli: &Cli, install_missing: bool) -> Result<u8, CliError> {
-    let mut installed: Vec<String> = Vec::new();
-    if install_missing {
-        installed = crate::platform::runtime::install_missing(|line| {
-            if !cli.mode().is_json() {
-                println!("{line}");
-            }
-        })
-        .map_err(CliError::failure)?;
-    }
+pub fn setup(cli: &Cli) -> Result<u8, CliError> {
     let components = crate::platform::runtime::detect_components();
     let all_found = components.iter().all(|c| c.found);
-    let still_missing = install_missing && !all_found;
     if cli.mode().is_json() {
-        // Exactly one envelope: on the still-missing error path the
-        // error envelope (printed by main) is the only output.
-        if !still_missing {
-            output::print_json(
-                "setup",
-                &serde_json::json!({ "components": components, "installed": installed }),
-            );
-        }
+        output::print_json("setup", &serde_json::json!({ "components": components }));
     } else {
         for c in &components {
             let state = if c.found { "found  " } else { "MISSING" };
@@ -40,19 +23,11 @@ pub fn setup(cli: &Cli, install_missing: bool) -> Result<u8, CliError> {
             };
             println!("{:<14} {}", c.name, detail);
         }
-        if !installed.is_empty() {
-            println!("installed: {}", installed.join(", "));
-        }
-        if !all_found && !install_missing {
+        if !all_found {
             println!(
-                "hint: run `span setup --install-missing` to download missing components (checksum-verified, no package manager needed)"
+                "hint: install missing components manually (Node.js >= 20 or Bun, supergateway, cloudflared), or use a bundled release archive which ships them pinned"
             );
         }
-    }
-    if still_missing {
-        return Err(CliError::failure(
-            "required components still missing after install attempt; see output above",
-        ));
     }
     Ok(EXIT_OK)
 }

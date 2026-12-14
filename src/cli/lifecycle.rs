@@ -379,7 +379,7 @@ pub fn tunnel_login(cli: &Cli) -> Result<u8, CliError> {
         .status()
         .map_err(|e| {
             CliError::failure(format!(
-                "run cloudflared tunnel login: {e} (install it via `span setup --install-missing`)"
+                "run cloudflared tunnel login: {e} (install cloudflared manually or use a bundled release archive)"
             ))
         })?;
     if cli.mode().is_json() {

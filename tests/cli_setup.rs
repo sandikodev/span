@@ -1,8 +1,6 @@
-//! Contract tests for `span setup` (dependency detection + managed install plan).
-//!
-//! `span setup --json` is offline: it only detects components. The
-//! --install-missing path downloads real components and is exercised
-//! manually / in release dry-runs, not here.
+//! Contract tests for `span setup` (dependency detection only;
+//! runtimes ship bundled in release archives or come from the
+//! user's own system installs — Span never downloads at runtime).
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -87,6 +85,5 @@ fn help_lists_setup_config_and_tunnel() {
         .success()
         .stdout(predicate::str::contains("setup"))
         .stdout(predicate::str::contains("config"))
-        .stdout(predicate::str::contains("tunnel"))
-        .stdout(predicate::str::contains("--install-missing"));
+        .stdout(predicate::str::contains("tunnel"));
 }
