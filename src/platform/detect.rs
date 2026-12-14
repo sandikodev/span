@@ -305,7 +305,7 @@ pub fn wsl_shell_path_prefix() -> &'static str {
 /// entry directly — while `where.exe` happily reports it found.
 pub fn resolve_in_dirs(program: &str, dirs: &[PathBuf]) -> PathBuf {
     let as_is = PathBuf::from(program);
-    if program.contains('/') || program.contains('\\') || as_is.is_file() {
+    if program.contains('/') || program.contains('\\') {
         return as_is;
     }
     // Windows: .exe/.cmd/.bat BEFORE the bare name — npm shims ship
@@ -577,6 +577,24 @@ mod tests {
                 mirrored_networking: true
             }
         );
+    }
+
+    #[test]
+    fn test_resolve_in_dirs_ignores_cwd_bare_file() {
+        // A bare-name file sitting in the process cwd must never win
+        // over an explicit PATH dir hit (planted-binary regression).
+        let cwd_file = Path::new("span-probe-binary-xyz");
+        fs::write(cwd_file, "planted").unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("span-resolve-cwd-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("span-probe-binary-xyz");
+        fs::write(&real, "real").unwrap();
+        let found = resolve_in_dirs("span-probe-binary-xyz", std::slice::from_ref(&dir));
+        let _ = fs::remove_file(cwd_file);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(found, real, "dirs hit must beat cwd bare file");
     }
 
     #[test]

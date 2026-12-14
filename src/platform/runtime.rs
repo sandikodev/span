@@ -337,7 +337,17 @@ pub(crate) fn managed_candidate(name: &str) -> Option<PathBuf> {
         _ => Vec::new(),
     };
     let found = resolve_in_dirs(name, &dirs);
-    if found.is_file() { Some(found) } else { None }
+    // Only accept hits INSIDE the supplied dirs: resolve_in_dirs
+    // falls back to the bare name when nothing matches, and a bare
+    // file in cwd must never be mistaken for a managed candidate.
+    let inside = found
+        .parent()
+        .is_some_and(|parent| dirs.iter().any(|d| parent == d));
+    if inside && found.is_file() {
+        Some(found)
+    } else {
+        None
+    }
 }
 
 fn resolve_or_managed(target: &ResolvedTarget, name: &str) -> Option<String> {

@@ -192,7 +192,11 @@ fn same_executable(actual: &std::path::Path, expected: &std::path::Path) -> bool
     }
     match (actual.canonicalize(), expected.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
-        _ => actual.file_name() == expected.file_name(),
+        // Filename-only fallback is too weak when the actual path no
+        // longer exists (the "(deleted)" case): also require the
+        // same parent directory, or any same-named binary anywhere
+        // would be accepted as the supervisor identity.
+        _ => actual.file_name() == expected.file_name() && actual.parent() == expected.parent(),
     }
 }
 
@@ -400,6 +404,12 @@ mod tests {
         ));
         assert!(!super::same_executable(
             Path::new("/tmp/span-bin/other (deleted)"),
+            Path::new("/tmp/span-bin/span")
+        ));
+        // Same filename in a DIFFERENT directory (even with the
+        // deleted suffix stripped) is not the same executable.
+        assert!(!super::same_executable(
+            Path::new("/tmp/other-dir/span (deleted)"),
             Path::new("/tmp/span-bin/span")
         ));
     }

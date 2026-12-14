@@ -1,11 +1,11 @@
 {
-  "episodes": 19,
+  "episodes": 20,
   "rewards": {
     "0": 1,
-    "2": 18
+    "2": 19
   },
-  "tests_latest": 117,
-  "tests_delta_total": 66,
+  "tests_latest": 118,
+  "tests_delta_total": 67,
   "commits_ahead_origin": "0",
   "god_modules_loc": [
     [
@@ -26,9 +26,9 @@
     ],
     [
       "src/platform/runtime.rs",
-      1098
+      1108
     ]
   ],
-  "unwrap_sites_src": 232,
+  "unwrap_sites_src": 235,
   "note": "mutants kill-rate: not yet measured (baseline episode pending)"
 }

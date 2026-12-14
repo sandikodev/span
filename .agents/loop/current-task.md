@@ -236,6 +236,16 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
 - [x] Ep7b re-audit: confirm+2 (withheld reward released at cap).
 - [ ] Ep7d audit dispatch; Ep7 next (DCR eviction, passcode throttle).
 
+## Episode 7e — Ep7d BLOCK closure (DONE, reward +2 ceiling)
+- [x] resolve_in_dirs cwd clause REMOVED (Ep7d claim was false — see
+  rl_lessons ep7.8 correction) + managed_candidate inside-dirs guard +
+  cwd regression test (red->green).
+- [x] same_executable: parent-equality required in filename fallback
+  (other-dir same-name rejected, test extended).
+- [x] build.rs: dynamic ref watching via git rev-parse --git-path +
+  common-dir packed-refs (version hash verified current cff49e8).
+- [ ] Ep7e re-audit dispatch; Ep7 mediums next (DCR/throttle).
+
 ## Later (abyss queue, from audit)
 - typed errors per module; lock() helper (49 sites)
 - Mode enum LocalOnly/TunnelOAuth; TunnelProvider Quick|Named
