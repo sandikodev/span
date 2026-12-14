@@ -41,11 +41,9 @@ fn config_init_creates_default_config_exactly_once() {
     assert_eq!(value["command"], "config");
     assert_eq!(value["data"]["created"], true);
 
-    let path = home.join("span").join("config.toml");
-    assert_eq!(
-        value["data"]["path"].as_str().unwrap_or_default(),
-        path.display().to_string()
-    );
+    // The config dir is platform-defined (XDG on Linux, Roaming on
+    // Windows): trust the path the binary itself reports.
+    let path = PathBuf::from(value["data"]["path"].as_str().expect("path string"));
     let content = std::fs::read_to_string(&path).expect("config file written");
     assert!(
         content.contains("supergateway_port = 8000"),
