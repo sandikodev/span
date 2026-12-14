@@ -161,6 +161,12 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   Gate: 88 passed. Ep7 (sweep mediums): DCR no-evict + bounds/rate-limit,
   passcode throttle + CSRF/code caps + weak-passcode floor.
 
+
+## Episode 6c — Passcode-loader parity (DONE, reward +2 ceiling)
+- [x] Handle-based bounded passcode load (regular-file, take(4097),
+  conditional fchmod + verify), honest backup-chmod reporting in
+  corrupt-state error, config-init partial-write cleanup. Gate: 90 passed.
+
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)

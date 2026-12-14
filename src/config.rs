@@ -120,9 +120,16 @@ impl AppConfig {
                 match opts.open(path) {
                     Ok(mut file) => {
                         use std::io::Write as _;
-                        file.write_all(encoded.as_bytes())
-                            .map_err(|e| format!("write {}: {e}", path.display()))?;
-                        Ok(true)
+                        match file.write_all(encoded.as_bytes()) {
+                            Ok(()) => Ok(true),
+                            Err(e) => {
+                                // Never leave a partial config behind:
+                                // a later init would report "exists".
+                                drop(file);
+                                let _ = fs::remove_file(path);
+                                Err(format!("write {}: {e}", path.display()))
+                            }
+                        }
                     }
                     // Lost a race with another creator: never clobber.
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),

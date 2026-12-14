@@ -90,15 +90,27 @@ impl OAuthStore {
         ));
         match fs::rename(state_path, &backup) {
             Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&backup, fs::Permissions::from_mode(0o600));
-                }
+                let chmod_note = {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        match fs::set_permissions(&backup, fs::Permissions::from_mode(0o600)) {
+                            Ok(()) => String::new(),
+                            Err(e) => {
+                                format!("; backup permissions could not be tightened: {e}")
+                            }
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        String::new()
+                    }
+                };
                 format!(
-                    "corrupt OAuth state {} (backed up to {}; restore it manually to recover clients/tokens): {parse_err}",
+                    "corrupt OAuth state {} (backed up to {}{}; restore it manually to recover clients/tokens): {parse_err}",
                     state_path.display(),
-                    backup.display()
+                    backup.display(),
+                    chmod_note
                 )
             }
             Err(rename_err) => format!(
@@ -114,29 +126,80 @@ impl OAuthStore {
     /// errors instead of silently rotating the passcode (which would
     /// leave previously issued tokens unexpectedly valid/invalid).
     fn load_or_generate_passcode(path: &Path) -> Result<String, String> {
+        const MAX_PASSCODE_FILE_BYTES: u64 = 4096;
         let generate = |path: &Path| -> Result<String, String> {
             let fresh = generate_passcode();
             write_secret_file(path, &format!("{fresh}\n"))
                 .map_err(|e| format!("write passcode: {e}"))?;
             Ok(fresh)
         };
-        match fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(format!(
-                    "passcode file {} is a symlink; refusing to follow it",
-                    path.display()
-                ));
-            }
-            Ok(_) => {}
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return generate(path),
             Err(e) => return Err(format!("stat passcode {}: {e}", path.display())),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "passcode file {} is a symlink; refusing to follow it",
+                path.display()
+            ));
         }
-        match fs::read_to_string(path) {
-            Ok(existing) if !existing.trim().is_empty() => Ok(existing.trim().to_string()),
-            Ok(_) => generate(path),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => generate(path),
-            Err(e) => Err(format!("read passcode {}: {e}", path.display())),
+        if !meta.is_file() {
+            return Err(format!(
+                "passcode file {} is not a regular file",
+                path.display()
+            ));
         }
+        let mut file =
+            fs::File::open(path).map_err(|e| format!("open passcode {}: {e}", path.display()))?;
+        let handle_meta = file
+            .metadata()
+            .map_err(|e| format!("stat passcode {}: {e}", path.display()))?;
+        if !handle_meta.is_file() {
+            return Err(format!(
+                "passcode file {} is not a regular file",
+                path.display()
+            ));
+        }
+        let mut buf = Vec::new();
+        {
+            use std::io::Read as _;
+            file.by_ref()
+                .take(MAX_PASSCODE_FILE_BYTES + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("read passcode {}: {e}", path.display()))?;
+        }
+        if buf.len() as u64 > MAX_PASSCODE_FILE_BYTES {
+            return Err(format!(
+                "passcode file {} exceeds {MAX_PASSCODE_FILE_BYTES} bytes limit",
+                path.display()
+            ));
+        }
+        let existing = String::from_utf8(buf)
+            .map_err(|e| format!("passcode {} is not valid UTF-8: {e}", path.display()))?;
+        let trimmed = existing.trim();
+        if trimmed.is_empty() {
+            return generate(path);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if handle_meta.permissions().mode() & 0o077 != 0 {
+                file.set_permissions(fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("chmod passcode {}: {e}", path.display()))?;
+                let after = file
+                    .metadata()
+                    .map_err(|e| format!("stat passcode {}: {e}", path.display()))?;
+                if after.permissions().mode() & 0o777 != 0o600 {
+                    return Err(format!(
+                        "passcode file {} permissions {:o} could not be tightened to 0600",
+                        path.display(),
+                        after.permissions().mode() & 0o777
+                    ));
+                }
+            }
+        }
+        Ok(trimmed.to_string())
     }
 
     pub fn load_or_init(state_dir: &Path) -> Result<Self, String> {
@@ -732,6 +795,38 @@ mod tests {
             2,
             "each corrupt load must keep its own backup: {backups:?}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_or_generate_passcode_oversized_rejected() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-passcode-big-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let passcode_path = dir.join(".oauth-passcode");
+        fs::write(&passcode_path, "a".repeat(8192)).unwrap();
+
+        assert!(
+            OAuthStore::load_or_init(&dir).is_err(),
+            "oversized passcode file must be rejected, not read unbounded"
+        );
+        assert_eq!(fs::read_to_string(&passcode_path).unwrap().len(), 8192);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_or_generate_passcode_directory_fails_loud() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-passcode-dir-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".oauth-passcode")).unwrap();
+
+        assert!(
+            OAuthStore::load_or_init(&dir).is_err(),
+            "directory at passcode path must fail loudly, never regenerate over it"
+        );
+        assert!(dir.join(".oauth-passcode").is_dir());
         let _ = fs::remove_dir_all(&dir);
     }
 
