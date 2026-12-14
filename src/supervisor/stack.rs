@@ -881,14 +881,39 @@ fn generate_hex_key() -> String {
 /// consumers of the file — e.g. a local MCP client configured with
 /// the key — valid across restarts.
 fn load_or_create_internal_key(path: &Path) -> Result<String, String> {
-    match fs::read_to_string(path) {
-        Ok(existing) if !existing.trim().is_empty() => Ok(existing.trim().to_string()),
-        _ => {
-            let fresh = generate_hex_key();
-            write_secret_file(path, &format!("{fresh}\n"))
-                .map_err(|e| format!("write internal key {}: {e}", path.display()))?;
-            Ok(fresh)
-        }
+    // Bounded read: a key file is one hex line; never slurp an
+    // unbounded file into memory at startup.
+    const MAX_KEY_FILE_BYTES: u64 = 4096;
+    let generate = |path: &Path| -> Result<String, String> {
+        let fresh = generate_hex_key();
+        write_secret_file(path, &format!("{fresh}\n"))
+            .map_err(|e| format!("write internal key {}: {e}", path.display()))?;
+        Ok(fresh)
+    };
+    match fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_KEY_FILE_BYTES => Err(format!(
+            "internal key file {} is {} bytes (limit {MAX_KEY_FILE_BYTES})",
+            path.display(),
+            meta.len()
+        )),
+        Ok(_) => match fs::read_to_string(path) {
+            Ok(existing) if !existing.trim().is_empty() => {
+                // Self-heal permissions: a hand-seeded loose file must
+                // not stay world-readable now that the key persists.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                        .map_err(|e| format!("chmod internal key {}: {e}", path.display()))?;
+                }
+                Ok(existing.trim().to_string())
+            }
+            Ok(_) => generate(path), // blank file
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => generate(path),
+            Err(e) => Err(format!("read internal key {}: {e}", path.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => generate(path),
+        Err(e) => Err(format!("stat internal key {}: {e}", path.display())),
     }
 }
 
@@ -986,6 +1011,60 @@ mod tests {
         let key = load_or_create_internal_key(&path).unwrap();
         assert_eq!(key.len(), 64);
         assert_eq!(load_or_create_internal_key(&path).unwrap(), key);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_existing_file_is_chmodded_0600() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-key-chmod-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".internal-api-key");
+        std::fs::write(&path, "seeded-key-value\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                load_or_create_internal_key(&path).unwrap(),
+                "seeded-key-value"
+            );
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "loaded key file must be tightened to 0600");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_oversized_file_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-key-big-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".internal-api-key");
+        std::fs::write(&path, "a".repeat(8192)).unwrap();
+        assert!(
+            load_or_create_internal_key(&path).is_err(),
+            "oversized key file must be rejected, not read unbounded"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_io_error_is_not_silently_rotated() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-key-ioerr-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(".internal-api-key");
+        std::fs::create_dir_all(&path).unwrap(); // a directory where the file should be
+        assert!(
+            load_or_create_internal_key(&path).is_err(),
+            "IO errors must propagate instead of silently generating a new key"
+        );
+        assert!(
+            path.is_dir(),
+            "error path must not overwrite/rotate anything"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

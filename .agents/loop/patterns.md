@@ -5,6 +5,10 @@ is proven by a passing episode (mark PROVEN with episode id).
 
 ## Proven
 
+- [secrets] A persisted secret file must be re-tightened (0600) on
+  every load — otherwise a hand-seeded loose file stays loose forever
+  once rotation stops self-healing it. PROVEN ep2b. Bounded reads and
+  propagated IO errors (no silent rotate on error) ride along.
 - [testing] Mock-upstream + raw HTTP tests give deterministic OAuth
   coverage without network (pattern already in `src/oauth/proxy.rs` tests). PROVEN pre-loop.
 - [platform] One shared PATH prefix for detection AND spawn

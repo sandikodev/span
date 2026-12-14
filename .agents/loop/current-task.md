@@ -30,6 +30,16 @@
   need re-sync workaround. Persist 0600 like passcode; explicit rotate.
 - Scope: `src/supervisor/stack.rs`, `src/state.rs` (or config dir helper).
 
+## Episode 2b — Internal-key hardening (DONE, reward +2)
+- [x] Auditor verdict on Ep2: pass-with-notes (1 medium, 5 low, 2 info).
+  Fixed medium+2 lows: chmod 0600 self-heal on load, 4096B bounded
+  read, IO errors propagate (no silent rotate). 3 tests red→green; gate 61.
+- [ ] Deferred lows: TOCTOU (create_new+re-read), WSL staged key via
+  stdin not argv, config.rs create-window, weak-key validation,
+  explicit rotate w/ service restart (Ep2c).
+- [ ] PROCESS from Ep3: commit frozen tests as their own first commit
+  (sha256 freeze broke under cargo fmt reflow in Ep2b).
+
 ## Episode 3 — Refresh-token persistent linking
 - Defect: `exchange_refresh` never extends refresh expiry.
 - Scope: `src/oauth/store.rs` + tests.
