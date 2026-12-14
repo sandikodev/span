@@ -244,8 +244,13 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   (other-dir same-name rejected, test extended).
 - [x] build.rs: dynamic ref watching via git rev-parse --git-path +
   common-dir packed-refs (version hash verified current cff49e8).
-- [ ] Ep7e re-audit dispatch; Ep7 mediums next (DCR/throttle).
-
+- [x] Ep7e re-audit: **CONFIRM +2** — cwd closure + parent guard verified
+  in code; Ep7d withheld reward RELEASED at +2 cap (not +5: no mutants).
+- [ ] Residual lows queue (Ep7f candidates): bare-name fallback in
+  command_for_program node pick (detect.rs:386) + WindowsNative spawn
+  cwd search (process.rs:88); build.rs worktree/reftable watch comment
+  overclaim; cwd regression test cleanup guard (detect.rs:591).
+- [ ] Ep7 mediums next (DCR eviction, passcode throttle).
 ## Later (abyss queue, from audit)
 - typed errors per module; lock() helper (49 sites)
 - Mode enum LocalOnly/TunnelOAuth; TunnelProvider Quick|Named
