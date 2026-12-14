@@ -604,4 +604,283 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+
+    // Rewrite one persisted refresh record in oauth-state.json via raw JSON
+    // so time-travel cases compile against the pre-Ep3b TokenRecord (unknown
+    // `issued_at` is ignored on base) and fail by assertion, not by compile.
+    fn reseed_refresh_record<F>(dir: &Path, refresh: &str, mutate: F)
+    where
+        F: Fn(&mut serde_json::Value),
+    {
+        let path = dir.join("oauth-state.json");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let record = value
+            .get_mut("refresh_tokens")
+            .and_then(|tokens| tokens.get_mut(refresh))
+            .expect("refresh record present in persisted state");
+        mutate(record);
+        let encoded = serde_json::to_string_pretty(&value).unwrap();
+        fs::write(&path, encoded).unwrap();
+    }
+
+    fn persisted_refresh_issued_at(dir: &Path, refresh: &str) -> Option<u64> {
+        let text = fs::read_to_string(dir.join("oauth-state.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value
+            .get("refresh_tokens")?
+            .get(refresh)?
+            .get("issued_at")?
+            .as_u64()
+    }
+
+    #[test]
+    fn test_refresh_rejects_beyond_maximum_lifetime() {
+        let (dir, _store, client, _access, refresh) =
+            store_with_refresh_token("cap-reject-beyond-max");
+        // Ep3b MAX_REFRESH_AGE_SECS = 6 * REFRESH_TTL_SECS (180d), inlined so
+        // this compiles on base and is RED by assertion, not by compile.
+        let max_age = 6 * REFRESH_TTL_SECS;
+        let now = now_secs();
+        let seeded_issued_at = now - max_age - 60;
+        reseed_refresh_record(&dir, &refresh, |rec| {
+            rec["issued_at"] = seeded_issued_at.into();
+            rec["expires_at"] = (now + 86_400).into();
+        });
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        match store.exchange_refresh(&client.client_id, None, &refresh) {
+            Err((code, description)) => {
+                assert_eq!(code, "invalid_grant");
+                assert!(
+                    description.contains("maximum lifetime"),
+                    "cap-reject description must mention maximum lifetime, got: {description}"
+                );
+            }
+            Ok(_) => panic!("refresh beyond maximum lifetime must be rejected"),
+        }
+        assert!(
+            !store.refresh_tokens.contains_key(&refresh),
+            "cap-rejected refresh record must be removed from the store"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_refresh_clamps_expiry_at_maximum_lifetime() {
+        let (dir, _store, client, _access, refresh) =
+            store_with_refresh_token("cap-clamp-near-max");
+        let max_age = 6 * REFRESH_TTL_SECS;
+        let now = now_secs();
+        let seeded_issued_at = now - max_age + 60;
+        reseed_refresh_record(&dir, &refresh, |rec| {
+            rec["issued_at"] = seeded_issued_at.into();
+            rec["expires_at"] = (now + 86_400).into();
+        });
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        let (new_access, new_refresh, _expires_in, _scope) = store
+            .exchange_refresh(&client.client_id, None, &refresh)
+            .expect("refresh just inside maximum lifetime must succeed");
+        assert_eq!(new_refresh, refresh);
+        assert!(store.validate_access_token(&new_access));
+        let stored_expiry = store.refresh_tokens.get(&refresh).unwrap().expires_at;
+        let deadline = seeded_issued_at + max_age;
+        assert!(
+            stored_expiry.abs_diff(deadline) <= 5,
+            "clamped expiry {stored_expiry} must be approx issued_at+MAX {deadline} (±5s)"
+        );
+        assert_eq!(
+            persisted_refresh_issued_at(&dir, &refresh),
+            Some(seeded_issued_at),
+            "issued_at must be preserved unchanged across sliding refresh"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_refresh_legacy_token_without_issued_at_still_works() {
+        // Characterization: pre-Ep3b persisted records have no `issued_at`
+        // key. They must keep refreshing (grace via effective issued_at),
+        // never be mass-rejected at upgrade. Green on base and after Ep3b.
+        let (dir, _store, client, _access, refresh) =
+            store_with_refresh_token("legacy-grace-no-issued-at");
+        reseed_refresh_record(&dir, &refresh, |rec| {
+            rec.as_object_mut().unwrap().remove("issued_at");
+        });
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        let (_new_access, new_refresh, _expires_in, _scope) = store
+            .exchange_refresh(&client.client_id, None, &refresh)
+            .expect("legacy refresh token must keep working after upgrade");
+        assert_eq!(new_refresh, refresh);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_refresh_with_future_issued_at_still_succeeds() {
+        let (dir, _store, client, _access, refresh) = store_with_refresh_token("future-issued-at");
+        let now = now_secs();
+        reseed_refresh_record(&dir, &refresh, |rec| {
+            rec["issued_at"] = (now + 100_000).into();
+            rec["expires_at"] = (now + 86_400).into();
+        });
+        let mut store = OAuthStore::load_or_init(&dir).unwrap();
+        let (_new_access, new_refresh, _expires_in, _scope) = store
+            .exchange_refresh(&client.client_id, None, &refresh)
+            .expect("future issued_at must neither panic nor reject");
+        assert_eq!(new_refresh, refresh);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_exchange_code_sets_issued_at_on_new_tokens() {
+        // Field access: compile-red on base (no `issued_at` yet), green after
+        // Ep3b. Both records minted by exchange_code are stamped with now.
+        let before = now_secs();
+        let (dir, store, _client, access, refresh) =
+            store_with_refresh_token("exchange-sets-issued-at");
+        let after = now_secs();
+        let access_issued_at = store.access_tokens.get(&access).unwrap().issued_at;
+        let refresh_issued_at = store.refresh_tokens.get(&refresh).unwrap().issued_at;
+        assert!(
+            (before..=after).contains(&access_issued_at),
+            "access issued_at {access_issued_at} must be within [{before}, {after}]"
+        );
+        assert!(
+            (before..=after).contains(&refresh_issued_at),
+            "refresh issued_at {refresh_issued_at} must be within [{before}, {after}]"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_effective_issued_at_prefers_issued_at_and_derives_legacy() {
+        let stamped = TokenRecord {
+            client_id: "c".into(),
+            scope: "s".into(),
+            expires_at: 9_999_999,
+            issued_at: 100,
+        };
+        assert_eq!(effective_issued_at(&stamped), 100);
+
+        let legacy = TokenRecord {
+            client_id: "c".into(),
+            scope: "s".into(),
+            expires_at: REFRESH_TTL_SECS + 123_456,
+            issued_at: 0,
+        };
+        assert_eq!(effective_issued_at(&legacy), 123_456);
+
+        // Saturating derivation: legacy expiry shorter than one
+        // REFRESH_TTL_SECS derives 0 instead of underflowing.
+        let short_legacy = TokenRecord {
+            client_id: "c".into(),
+            scope: "s".into(),
+            expires_at: 10,
+            issued_at: 0,
+        };
+        assert_eq!(effective_issued_at(&short_legacy), 0);
+    }
+
+    #[test]
+    fn test_summarize_refresh_lifetimes_counts_legacy_and_nearest() {
+        assert_eq!(MAX_REFRESH_AGE_SECS, 6 * REFRESH_TTL_SECS);
+        let mut records: HashMap<String, TokenRecord> = HashMap::new();
+        records.insert(
+            "a".into(),
+            TokenRecord {
+                client_id: "c".into(),
+                scope: "s".into(),
+                expires_at: 50_000_000,
+                issued_at: 1_000,
+            },
+        );
+        records.insert(
+            "b".into(),
+            TokenRecord {
+                client_id: "c".into(),
+                scope: "s".into(),
+                expires_at: 50_000_000,
+                issued_at: 2_000,
+            },
+        );
+        // Legacy (issued_at == 0): effective = expires_at - REFRESH_TTL_SECS
+        // = 1_500, so its deadline (1_500 + MAX) is not the nearest.
+        records.insert(
+            "legacy".into(),
+            TokenRecord {
+                client_id: "c".into(),
+                scope: "s".into(),
+                expires_at: REFRESH_TTL_SECS + 1_500,
+                issued_at: 0,
+            },
+        );
+
+        let summary = summarize_refresh_lifetimes(&records, 5_000);
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.legacy_count, 1);
+        assert_eq!(summary.nearest_deadline, Some(1_000 + MAX_REFRESH_AGE_SECS));
+
+        let empty = summarize_refresh_lifetimes(&HashMap::new(), 5_000);
+        assert_eq!(empty.total, 0);
+        assert_eq!(empty.legacy_count, 0);
+        assert_eq!(empty.nearest_deadline, None);
+    }
+
+    #[test]
+    fn test_refresh_lifetime_summary_from_dir_reads_without_mutation() {
+        let missing_dir = std::env::temp_dir().join(format!(
+            "sg-tray-oauth-summary-missing-dir-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&missing_dir);
+        assert!(refresh_lifetime_summary_from_dir(&missing_dir).is_none());
+
+        let empty_dir = std::env::temp_dir().join(format!(
+            "sg-tray-oauth-summary-empty-dir-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&empty_dir);
+        fs::create_dir_all(&empty_dir).unwrap();
+        assert!(refresh_lifetime_summary_from_dir(&empty_dir).is_none());
+        let _ = fs::remove_dir_all(&empty_dir);
+
+        let (dir, store, _client, _access, refresh) = store_with_refresh_token("summary-from-dir");
+        let issued_at = store.refresh_tokens.get(&refresh).unwrap().issued_at;
+        let state_path = dir.join("oauth-state.json");
+        let bytes_before = fs::read(&state_path).unwrap();
+        let summary =
+            refresh_lifetime_summary_from_dir(&dir).expect("summary for real oauth-state.json");
+        assert_eq!(summary.total, 1);
+        assert_eq!(summary.legacy_count, 0);
+        assert_eq!(
+            summary.nearest_deadline,
+            Some(issued_at + MAX_REFRESH_AGE_SECS)
+        );
+        assert_eq!(
+            fs::read(&state_path).unwrap(),
+            bytes_before,
+            "summary read must not mutate oauth-state.json"
+        );
+
+        // Legacy raw file (no `issued_at` key): counted legacy, deadline
+        // derived as expires_at - REFRESH_TTL_SECS + MAX, still no mutation.
+        let legacy_expires_at = now_secs() + 86_400;
+        reseed_refresh_record(&dir, &refresh, |rec| {
+            rec.as_object_mut().unwrap().remove("issued_at");
+            rec["expires_at"] = legacy_expires_at.into();
+        });
+        let bytes_before = fs::read(&state_path).unwrap();
+        let summary = refresh_lifetime_summary_from_dir(&dir).expect("legacy summary");
+        assert_eq!(summary.total, 1);
+        assert_eq!(summary.legacy_count, 1);
+        assert_eq!(
+            summary.nearest_deadline,
+            Some(legacy_expires_at - REFRESH_TTL_SECS + MAX_REFRESH_AGE_SECS)
+        );
+        assert_eq!(
+            fs::read(&state_path).unwrap(),
+            bytes_before,
+            "legacy summary read must not mutate oauth-state.json"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

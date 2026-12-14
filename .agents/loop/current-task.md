@@ -96,6 +96,8 @@
   (store.rs tests only, fmt-clean; JSON-seeded cap/grace cases) ->
   orchestrator freeze commit -> span-repair (store.rs + inspect.rs
   doctor wiring only).
+- [x] Frozen tests ready for freeze commit (see message below).
+
 
 ## Episode 3 — IN FLIGHT (multi-agent dispatch, 2026-12-14)
 Orchestrator = main session. Dispatched in parallel (non-overlapping scopes):
