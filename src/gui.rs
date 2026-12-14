@@ -23,7 +23,7 @@ pub fn run(config_path: Option<PathBuf>, minimized: bool) -> Result<(), String> 
     #[cfg(target_os = "linux")]
     if !display_available(|k| std::env::var(k).ok()) {
         return Err(
-            "no graphical display detected (WAYLAND_DISPLAY/DISPLAY unset) — this              machine looks headless. Use the CLI instead: `span doctor`, `span start`,              `span status` (or launch the GUI inside a desktop / WSL2 session)."
+            "no graphical display detected (WAYLAND_DISPLAY/DISPLAY unset) — this machine looks headless. Use the CLI instead: `span doctor`, `span start`, `span status` (or launch the GUI inside a desktop / WSL2 session)."
                 .to_string(),
         );
     }
