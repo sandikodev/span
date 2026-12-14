@@ -210,6 +210,26 @@ With this starter, the MCP endpoint route is `/mcp` (see below).
 
 ---
 
+### First run on a clean machine
+
+No Node, Bun, supergateway or cloudflared handy? `span setup` detects
+what is already installed (system, user-local, or Span-managed), and
+
+```bash
+span setup --install-missing   # pinned, checksum-verified downloads
+span doctor                    # verify everything is green
+span start
+```
+
+downloads missing components into Span's managed runtime dir — no
+package manager or administrator rights required. For a stable tunnel
+URL that survives restarts, create a tunnel in the Cloudflare ZeroTrust
+dashboard, save its token to a `0600` file, and set
+`tunnel_token_file` (plus optional `tunnel_hostname`) in
+`config.toml`; `span tunnel login` opens the browser auth flow. The
+default quick tunnel needs no Cloudflare account at all — its URL is
+new on every start.
+
 ## Connecting a Client
 
 Works the same for Gemini's Custom MCP app and other custom MCP clients:
