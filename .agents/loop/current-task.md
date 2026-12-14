@@ -49,11 +49,18 @@
 - [ ] PROCESS from Ep3: commit frozen tests as their own first commit
   (sha256 freeze broke under cargo fmt reflow in Ep2b).
 
-## Episode 3 — DONE pending audit (reward +2 ceiling)
+## Episode 3 — DONE (reward +2 CONFIRMED by audit)
 - [x] Frozen tests committed `23f3e65`; span-repair impl (+3 lines,
   `store.rs` exchange_refresh sliding expiry); orchestrator fmt pass
   (whitespace-only in frozen tests); orchestrator gate verified: 64 passed.
-- [ ] Ep3 security audit dispatched (`ses_d8bbc0f35ffett6gXhgd82Dchy`).
+- [x] Security audit: **confirm+2 pass-with-notes** — validation order,
+  persistence, revocation interplay all correct; frozen tests intact
+  modulo fmt whitespace; no scope creep.
+- [ ] Ep3b: absolute refresh lifetime cap — add `issued_at` to
+  TokenRecord (serde-default backcompat), reject in exchange_refresh
+  beyond max age (90d-1y TBD) even if sliding expiry is fresh;
+  rotation+reuse-detection as separate later episode. Also low:
+  log/rollback on save() failure (currently fail-closed swallow).
 - Process rule from Ep3: Test Engineer fmts BEFORE freeze commit (Ep4+).
 
 ## Episode 3 — IN FLIGHT (multi-agent dispatch, 2026-12-14)

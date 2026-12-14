@@ -24,6 +24,11 @@ is proven by a passing episode (mark PROVEN with episode id).
   formats before freezing. PROVEN ep3 (freeze commit 23f3e65 worked:
   red-by-assertion on base, repair agent touched zero test lines).
 
+- [oauth] Sliding refresh expiry needs an absolute lifetime cap:
+  unbounded sliding makes a leaked refresh token everlasting
+  (undetected coexistence with the legit client). Candidate from
+  Ep3 audit (medium); fix episode adds issued_at + max-age rejection.
+
 ## Candidates (from audit, unproven until an episode passes)
 
 - [config] Anything the supervisor rotates silently at start breaks
