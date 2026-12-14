@@ -7,6 +7,7 @@ use crate::platform::preflight::{PreflightReport, TargetEnv, shell_quote};
 use crate::supervisor::process::{CommandSpec, ManagedProcess};
 use rand::RngCore;
 use std::collections::VecDeque;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -123,9 +124,7 @@ impl StackController {
         let app_dir = default_app_dir();
         let store = OAuthStore::load_or_init(&app_dir)?;
         let key_path = app_dir.join(".internal-api-key");
-        let internal_api_key = generate_hex_key();
-        write_secret_file(&key_path, &format!("{internal_api_key}\n"))
-            .map_err(|e| format!("write internal key: {e}"))?;
+        let internal_api_key = load_or_create_internal_key(&key_path)?;
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -874,6 +873,25 @@ fn generate_hex_key() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Load the persisted internal API key, generating and storing one
+/// (0600) only when the file is missing or blank. Mirrors the passcode
+/// rule in `OAuthStore::load_or_init`: any non-empty trimmed content
+/// is accepted as-is, so hand-seeded keys keep working. Persisting
+/// (instead of rotating on every construction) keeps external
+/// consumers of the file — e.g. a local MCP client configured with
+/// the key — valid across restarts.
+fn load_or_create_internal_key(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(existing) if !existing.trim().is_empty() => Ok(existing.trim().to_string()),
+        _ => {
+            let fresh = generate_hex_key();
+            write_secret_file(path, &format!("{fresh}\n"))
+                .map_err(|e| format!("write internal key {}: {e}", path.display()))?;
+            Ok(fresh)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,6 +926,67 @@ mod tests {
             oauth_store: Arc::new(Mutex::new(store)),
             wake: Arc::new(|| {}),
         }
+    }
+
+    #[test]
+    fn test_internal_key_load_or_create_persists_across_calls() {
+        let dir = std::env::temp_dir().join(format!("sg-tray-key-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(".internal-api-key");
+
+        let first = load_or_create_internal_key(&path).unwrap();
+        assert_eq!(first.len(), 64);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+
+        let second = load_or_create_internal_key(&path).unwrap();
+        assert_eq!(
+            first, second,
+            "existing key file must be reused, not rotated"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_load_or_create_respects_existing_value() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-key-seed-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".internal-api-key");
+        std::fs::write(&path, "seeded-key-value\n").unwrap();
+
+        assert_eq!(
+            load_or_create_internal_key(&path).unwrap(),
+            "seeded-key-value"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "seeded-key-value\n",
+            "existing key file must be left byte-identical"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_internal_key_load_or_create_replaces_blank_file() {
+        let dir =
+            std::env::temp_dir().join(format!("sg-tray-key-blank-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".internal-api-key");
+        std::fs::write(&path, "  \n").unwrap();
+
+        let key = load_or_create_internal_key(&path).unwrap();
+        assert_eq!(key.len(), 64);
+        assert_eq!(load_or_create_internal_key(&path).unwrap(), key);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

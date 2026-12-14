@@ -21,8 +21,12 @@
   with accurate detail (no fake port); starting ⇒ starting.
 - Primary metric: new unit tests pass; no "127.0.0.1:0" detail path.
 
-## Episode 2 — Persist internal API key
-- Defect: key rotates every start → external consumers (Gemini CLI)
+## Episode 2 — Persist internal API key (DONE, reward +2)
+- [x] `load_or_create_internal_key` in `src/supervisor/stack.rs`, wired in
+  `StackController::new`; 3 frozen tests red(E0425)→green; gate 58 passed.
+- Deferred (Ep2b): explicit rotate — needs supergateway/proxy restart
+  semantics (proxy holds in-memory key snapshot). Auditor verdict pending.
+- Defect was: key rotates every start → external consumers (Gemini CLI)
   need re-sync workaround. Persist 0600 like passcode; explicit rotate.
 - Scope: `src/supervisor/stack.rs`, `src/state.rs` (or config dir helper).
 

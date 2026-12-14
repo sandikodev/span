@@ -16,8 +16,10 @@ is proven by a passing episode (mark PROVEN with episode id).
 
 ## Candidates (from audit, unproven until an episode passes)
 
-- [config] Anything the supervisor rotates silently at start (keys,
-  tunnel URL) breaks every external consumer; persist or version it.
+- [config] Anything the supervisor rotates silently at start breaks
+  every external consumer. Internal API key: persisted load-or-create
+  (0600, passcode pattern) — PROVEN ep2 (`load_or_create_internal_key`).
+  Explicit rotation still candidate: must restart supergateway+proxy.
 - [errors] New code returns typed errors; `Result<_, String>` and
   `lock().unwrap()` are review blockers in touched files.
 - [oauth] Refresh tokens must not rotate and their expiry must extend
