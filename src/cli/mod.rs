@@ -29,6 +29,7 @@ pub const EXIT_USAGE: u8 = 2;
     name = "span",
     version,
     about = "Local-first native bridge connecting your devices, MCP servers, and AI workflows",
+    after_help = "Examples:\n  span setup --install-missing   first run on a clean machine (downloads pinned runtimes)\n  span start                     start stack + tunnel (prints the public URL)\n  span status                    is it running? which URL?\n  span tunnel login              Cloudflare sign-in for named tunnels\n  span uninstall --dry-run       preview cleanup of managed runtimes\n\nNo command = desktop GUI (needs a display; headless hosts use the commands above).",
     propagate_version = true
 )]
 pub struct Cli {

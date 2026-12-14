@@ -5,6 +5,7 @@
 //! manually / in release dry-runs, not here.
 
 use assert_cmd::Command;
+use predicates::prelude::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -168,4 +169,17 @@ fn uninstall_purge_without_yes_is_usage_error_exit2() {
         String::from_utf8_lossy(&output.stderr)
     );
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn help_lists_setup_config_tunnel_and_uninstall() {
+    span_in(&temp_home("help"))
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("setup"))
+        .stdout(predicate::str::contains("config"))
+        .stdout(predicate::str::contains("tunnel"))
+        .stdout(predicate::str::contains("uninstall"))
+        .stdout(predicate::str::contains("--install-missing"));
 }

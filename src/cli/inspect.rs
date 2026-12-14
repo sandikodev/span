@@ -238,7 +238,7 @@ pub fn info(cli: &Cli) -> Result<u8, CliError> {
                 if report.paths.config_exists {
                     "found"
                 } else {
-                    "not created yet"
+                    "not created yet — run `span config init` to persist defaults"
                 }
             ),
         ),
@@ -479,7 +479,7 @@ pub fn status(cli: &Cli) -> Result<u8, CliError> {
                 if report.config_exists {
                     "found"
                 } else {
-                    "not created yet"
+                    "not created yet — run `span config init` to persist defaults"
                 }
             ),
         ),
@@ -545,6 +545,36 @@ fn status_label(status: &CheckStatus) -> &'static str {
         CheckStatus::Ok => "ok",
         CheckStatus::Warning => "warning",
         CheckStatus::Error => "error",
+    }
+}
+
+/// Doctor honesty fix: the port-in-use warnings fire precisely
+/// because Span's own supervisor is running. When it is, those two
+/// warnings are downgraded to Ok with the owning pid named, instead
+/// of telling the user to stop a "conflicting process" that is Span.
+fn annotate_own_port_items(
+    items: &mut [DoctorItem],
+    running_pid: Option<u32>,
+    supergateway_port: u16,
+    oauth_port: u16,
+) {
+    let Some(pid) = running_pid else { return };
+    for item in items.iter_mut() {
+        let port = if item.name == format!("Port {supergateway_port}") {
+            Some(supergateway_port)
+        } else if item.name == format!("Port {oauth_port}") {
+            Some(oauth_port)
+        } else {
+            None
+        };
+        if let Some(port) = port
+            && item.status == "warning"
+        {
+            item.status = "ok";
+            item.detail =
+                format!("port {port} is in use by the running Span supervisor (pid {pid})");
+            item.remediation = None;
+        }
     }
 }
 
@@ -637,6 +667,17 @@ pub fn doctor(cli: &Cli) -> Result<u8, CliError> {
             remediation,
         });
     }
+
+    let running_pid = match crate::state::inspect() {
+        Ok((crate::state::Presence::Running, Some(state))) => Some(state.supervisor_pid),
+        _ => None,
+    };
+    annotate_own_port_items(
+        &mut items,
+        running_pid,
+        cfg.supergateway_port,
+        cfg.oauth_port,
+    );
 
     let errors = report
         .items
@@ -911,6 +952,41 @@ pub fn config_summary(cfg: &AppConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::tunnel_health;
+
+    #[test]
+    fn annotate_own_port_items_marks_own_ports_ok() {
+        use super::{DoctorItem, annotate_own_port_items};
+        let mut items = vec![
+            DoctorItem {
+                name: "Port 8000".to_string(),
+                status: "warning",
+                detail: "in use".to_string(),
+                remediation: Some("Stop the conflicting process".to_string()),
+            },
+            DoctorItem {
+                name: "Port 9999".to_string(),
+                status: "warning",
+                detail: "in use".to_string(),
+                remediation: None,
+            },
+        ];
+        annotate_own_port_items(&mut items, Some(4242), 8000, 8002);
+        assert_eq!(items[0].status, "ok");
+        assert!(items[0].detail.contains("4242"), "got: {}", items[0].detail);
+        assert_eq!(items[0].remediation, None);
+        // Unrelated port warning untouched.
+        assert_eq!(items[1].status, "warning");
+
+        // No running supervisor: warnings stay warnings.
+        let mut items2 = vec![DoctorItem {
+            name: "Port 8000".to_string(),
+            status: "warning",
+            detail: "in use".to_string(),
+            remediation: None,
+        }];
+        annotate_own_port_items(&mut items2, None, 8000, 8002);
+        assert_eq!(items2[0].status, "warning");
+    }
 
     #[test]
     fn tunnel_running_with_url_is_running() {

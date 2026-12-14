@@ -201,6 +201,23 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   VCRUNTIME140 (crt-static), .cmd shim resolution (PATHEXT order + cmd /C).
 - [ ] Ep7b audit dispatch; bundled release artifacts in packaging (next).
 
+## Episode 9 — Doctor/display/help honesty (DONE, reward +2 ceiling)
+- [x] Doctor: own-supervisor ports annotated Ok+pid (was misleading
+  warning). Bare `span` on headless Linux: friendly CLI hint guard.
+  info/status hint `span config init` when missing. --help examples.
+  Gate 110 passed. NOTE: user terminal showed the STALE pre-Ep1 binary
+  at ~/.local/bin/span — reinstall + supervisor restart required.
+
+## Episode 7c — Ep7b audit BLOCK fixes (IN FLIGHT)
+- [ ] Mediums: (1) supergateway dep-tree integrity or scoped claim +
+  tree manifest; (2) version-aware install gate (Node<20/bun-only);
+  (3) Windows cmd-/C quoting -> spawn node against dist/index.js;
+  (4) uninstall preserved-external classification (+ext passcode file).
+- [ ] Lows: managed_candidate windows order, setup double-envelope,
+  uninstall snapshot-before-delete + re-inspect, config-init servers
+  path via loaded config, GUI starter create_new writer, per-user demo
+  dir 0700, lesson-record correction (ep7.5 files list).
+
 ## Later (abyss queue, from audit)
 - config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)
