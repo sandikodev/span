@@ -208,18 +208,25 @@ Pending: Ep2b re-audits (OC auditor + agy lane), then gate verification by orche
   Gate 110 passed. NOTE: user terminal showed the STALE pre-Ep1 binary
   at ~/.local/bin/span — reinstall + supervisor restart required.
 
-## Episode 7c — Ep7b audit BLOCK fixes (IN FLIGHT)
-- [ ] Mediums: (1) supergateway dep-tree integrity or scoped claim +
-  tree manifest; (2) version-aware install gate (Node<20/bun-only);
-  (3) Windows cmd-/C quoting -> spawn node against dist/index.js;
-  (4) uninstall preserved-external classification (+ext passcode file).
-- [ ] Lows: managed_candidate windows order, setup double-envelope,
-  uninstall snapshot-before-delete + re-inspect, config-init servers
-  path via loaded config, GUI starter create_new writer, per-user demo
-  dir 0700, lesson-record correction (ep7.5 files list).
+## Episode 7c — Ep7b audit BLOCK fixes (DONE, reward +2 ceiling)
+- [x] Mediums closed in code: (1) supergateway tarball sha512-pinned +
+  dependency tree manifest recorded at install, claim scoped;
+  (2) version-aware Node gate (needs_managed_node, PATH-found set is
+  major>=20 based); (3) Windows: node dist/index.js direct spawn
+  bypassing cmd /C (PATHEXT order .exe>.cmd>.bat>bare);
+  (4) uninstall preserved-vs-deleted classification incl. external
+  passcode file, snapshot-before-delete, re-inspect, single envelope.
+- [x] Lows: managed_candidate windows order via resolve_in_dirs,
+  setup single-envelope on still-missing, config-init servers path
+  via loaded config, GUI wizard native starter via create_new writer,
+  per-user demo dir (0700), ep7.5 lesson correction noted in ep7.7.
+- [x] Windows VM computer-use E2E (clean Win11): wizard -> managed
+  install -> starter -> Start All -> Live + public URL verified
+  externally (200/401). Live-found fixes: crt-static builds (no
+  VCRUNTIME dep), .cmd shim resolution, starter route path.
+- [ ] Ep7c re-audit dispatched `ses_d8ab3f05affezQVrU9vXp1YQF7`.
 
 ## Later (abyss queue, from audit)
-- config.toml written by CLI (`span config init`)
 - typed errors per module; lock() helper (49 sites)
 - Mode enum LocalOnly/TunnelOAuth; TunnelProvider Quick|Named
 - Split app.rs / stack.rs / proxy.rs behind characterization tests
