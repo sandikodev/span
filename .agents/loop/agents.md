@@ -41,6 +41,12 @@ move fast, which is exactly why routing must check `agy usage` each run.
 | Platform Engineer | `span-platform.md` | sonnet-5-5-medium/high (process/WSL slices) | M |
 | Security Auditor | `span-security-auditor.md` | claude-opus-5-5-high, effort high | L |
 | Release/Docs | `span-release.md` | hydrogen-medium, effort low/medium | S/M |
+| Critic (debate) | `span-critic.md` | claude-opus-5-5-high / gemini-4-neon-high, effort high | L |
+| Guardian (philosophy/DX/UX) | `span-guardian.md` | claude-opus-5-5-high / gemini-4-neon-high, effort high | L |
+| Measurer | `scripts/loop-metrics.sh` (deterministic, no LLM) | same script via shell | S |
+
+Council lane (large/risky slices only): Proposal → Critic + Guardian debate
+→ Binding Compromise → Dual verification. See program.md v2.
 
 Mirrored in agy automatically: agy expands `.agents/skills/span-loop`
 and reads `GEMINI.md`→`AGENTS.md` pointers; same program.md, lessons,

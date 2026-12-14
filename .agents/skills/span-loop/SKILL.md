@@ -1,6 +1,6 @@
 ---
 name: span-loop
-description: Run the Span closed-loop agentic development cycle (ingest lessons → freeze tests → one scoped repair slice → deterministic cargo gates → adversarial review → reward & record). Use whenever working on the Span codebase in OpenCode or Antigravity (agy), for any bugfix, refactor, feature, or hardening task, and whenever asked to improve robustness, run an episode, or continue the loop.
+description: Run the Span closed-loop agentic development cycle (ingest lessons → freeze tests → one scoped repair slice → deterministic cargo gates → adversarial review → reward & record). Use whenever working on the Span codebase in OpenCode or Antigravity (agy), for any bugfix, refactor, feature, or hardening task, whenever asked to improve robustness or run an episode, and whenever a slice is large/risky enough to need the tiered council debate (Critic + Guardian) before repair.
 ---
 
 # Span Loop Skill

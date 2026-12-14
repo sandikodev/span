@@ -50,6 +50,54 @@ via `.agents/skills/span-loop/SKILL.md` + `GEMINI.md`). Model routing:
 8. **Reward & record** — compute reward, append lesson, commit ONLY on
    PASS (`loop(epN): <slice>`), promote recurring lessons to patterns.md.
 
+## Council Debate Protocol (v2, tiered)
+
+Two lanes. **Small lane** (bugfix, <~50 lines, low risk): freeze → repair →
+gate → audit, no debate. **Council lane** (refactor >~300 lines, OAuth /
+process / platform touched, new dependency or feature): mandatory debate
+before repair. Token economy: debate is expensive; tiering is the budget.
+
+Council lane steps, inserted between Plan and Freeze:
+
+1. **Proposal** — Repair/Cartographer present ONE slice design with
+   evidence packet (file:line). No code yet.
+2. **Debate** — `span-critic` must produce the simplest counter-proposal
+   that would pass the same frozen acceptance tests; blindspot checklist
+   per dimension (security, platform matrix, failure modes, backcompat/
+   migration, docs truth, test blindspots incl. surviving mutants).
+   `span-guardian` checks the proposal against product philosophy
+   (local-first, CLI parity, honest diagnostics, respect user installs,
+   no unauthenticated public defaults) and DX/UX rules; veto only with
+   file:line evidence of a principle violation.
+3. **Binding Compromise** — Orchestrator picks the simplest variant that
+   passes the acceptance tests and the guardian checklist; the choice and
+   rejected alternatives are recorded in the episode lesson (`debate`
+   field). Repair may not deviate without a new episode.
+4. **Dual verification** — deterministic gates + guardian checklist pass.
+
+Anti-theater rules: every debate argument needs a file:line citation or a
+metric; uncited claims are dropped. Critic must always offer a concrete
+simpler variant, not just objections. Guardian veto ≠ taste: principle +
+evidence or it does not block.
+
+Anti-overengineering (feeds reward −3): diff over guideline without ADR
+justification; new dependency without 1-paragraph ADR; a touched
+god-module's non-test LOC grows; simpler variant passes acceptance tests
+but proposal was kept anyway. Simpler wins ties; deletions are wins.
+
+Freeze hygiene (from Ep3): Test Engineer runs cargo fmt BEFORE the freeze
+commit; freeze = committed fmt-clean tests. Hash-only freezes are void
+(cargo fmt reflows them).
+
+## Metrics hierarchy (Measurer, deterministic — `scripts/loop-metrics.sh`)
+
+Duration/token are BUDGETS, never goals. North-star robustness:
+mutation kill-rate (baseline measured first, then ratchet), open findings
+by severity (phase target: 0 medium), escaped defects, time-to-diagnose
+via doctor/status. North-star DX: clone→doctor-green→start→first MCP
+call wall time. Episode metrics come from rl_lessons.jsonl. No target
+without a measured baseline; targets are deltas reviewed in patterns.md.
+
 ## Sealed harness (changes here are −5 and need explicit owner approval)
 
 - `scripts/loop-gate.sh`, `scripts/loop-models.sh`
