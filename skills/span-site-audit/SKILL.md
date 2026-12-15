@@ -22,7 +22,7 @@ bun run audit
 `bun run audit` (`scripts/audit-site.mjs`) must pass with 0 errors:
 - Zero render-blocking `<link rel="stylesheet">` (except `media="print"`).
 - Zero base64 `data:font/` blobs inside inlined CSS (`assetsInlineLimit` trap).
-- `<= 4–6` Latin-only `@font-face` rules; externalized `dist/_astro/ui.*.css`.
+- `<= 4–6` Latin-only `@font-face` rules; externalized `dist/assets/ui.*.css`.
 - Exactly 1 `<h1>` per page; `canonical` ends with `/`; `404.html` has `noindex`.
 - All `<img>` tags have explicit `width` + `height`.
 - Valid JSON-LD (`SoftwareApplication` on `/` & `/releases/`, `WebSite` on `/`, `BreadcrumbList` on subpages).

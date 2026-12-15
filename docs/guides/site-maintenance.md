@@ -37,7 +37,7 @@ bun run audit
    - **Rule:** Declare explicit Latin-only `.woff2` `@font-face` rules in `src/styles/custom.css`, preload only critical above-the-fold weights (`Space Grotesk 600`, `IBM Plex Sans 400`) with `crossorigin` in `src/components/Head.astro`, and assert zero `data:font/` URIs in `dist/index.html`.
 2. **Pagefind CSS Leaking into Critical CSS:**
    - Static `import '@pagefind/default-ui/css/ui.css'` merges `~15–23 KB` of modal-only search styles into every page's head CSS.
-   - **Rule:** Import `@pagefind/default-ui/css/ui.css?url` in `Search.astro` and append `<link rel="stylesheet">` dynamically only when search warms or opens. Verify `dist/_astro/ui.*.css` exists as an external chunk.
+   - **Rule:** Import `@pagefind/default-ui/css/ui.css?url` in `Search.astro` and append `<link rel="stylesheet">` dynamically only when search warms or opens. Verify `dist/assets/ui.*.css` exists as an external chunk.
 3. **Render-Blocking Stylesheets & Expressive Code:**
    - With `build.inlineStylesheets: 'always'` and `expressiveCode: { emitExternalStylesheet: false }`, verify zero `<link rel="stylesheet">` tags exist in `dist/**/*.html` except `media="print"`.
 4. **Heading & Image Integrity:**
@@ -91,3 +91,11 @@ Lighthouse tests one URL at a time with synthetic throttling. For continuous, en
 | **Performance & Core Web Vitals** | **Lighthouse CI** (`Mobile` + `Desktop` + `Agentic Browsing`) & Vite bundle inspection | **Chrome UX Report (CrUX) API** & **PageSpeed Insights (PSI) API** (28-day real user RUM data) |
 | **Indexing & Search Queries** | `robots.txt`, `sitemap*.xml`, `llms.txt` local build assertions | **Google Search Console (GSC) API / MCP** (indexing coverage, crawl errors, query clicks/impressions) |
 | **Structured Data & Logs** | JSON-LD syntax/field assertions (`SoftwareApplication`, `WebSite`, `BreadcrumbList`) | **SERP / Competitor APIs** (DataForSEO / Serper) & edge/proxy bot logs (`Googlebot`, `GPTBot`, `ClaudeBot`) |
+
+---
+
+## 6. Search Console "Page resources: Other error"
+
+URL Inspection > *Crawled page* > *Page resources* may list fonts and images as **Other error** even though each URL returns HTTP 200 with the right `content-type` (check with `curl -I`). Googlebot often skips non-essential fonts and images during a normal crawl, and Google labels that "Other error". It does not affect indexing of the text. Use **Test Live URL** to confirm the live render loads them.
+
+As a cheap precaution against any tooling that treats a leading underscore as private (Jekyll-style rules), the build output folder is `assets/` instead of `_astro/` (`build.assets` in `astro.config.mjs`).
