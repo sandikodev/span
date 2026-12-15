@@ -15,7 +15,7 @@ When connected inside the same cloud AI account or Custom App/Gem setup, the mod
 
 ## Best Practices for Connecting Multiple Devices
 
-### 1. Give Each Device Unique Tool Names (`toolPrefix`)
+### 1. Prefix Each Device's Tools
 
 If both your **Laptop** and your **Server** expose tools named `read_file` or `exec`, an AI client with both connectors enabled in the same chat can confuse them or overwrite one with the other.
 
