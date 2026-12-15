@@ -179,6 +179,7 @@
   border-radius: 0.9rem;
   border: 1px solid var(--sl-color-hairline-light);
   background: #0b101d;
+  color: #e2e8f0;
   overflow-x: auto;
 }
 
@@ -192,8 +193,14 @@
 .span-node {
   padding: 1rem;
   border-radius: 0.75rem;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f1f5f9;
+}
+
+.span-node strong,
+.span-node code {
+  color: #f8fafc;
 }
 
 .span-node-tag {
@@ -201,9 +208,18 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--sl-color-accent-high);
+  color: #7dd3fc;
 }
 
-.content-panel:has(.hero h1:empty) {
+.hero:has(h1:empty) {
   display: none;
+}
+
+body:has(.span-hero) {
+  --sl-content-width: 68rem;
+}
+
+body:has(.span-hero) .content-panel {
+  border-top: none;
+  padding-top: 1rem;
 }
