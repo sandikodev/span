@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import sharp from 'sharp'
 
 if (process.env.SKIP_SYNC === '1') {
   console.log('[sync-docs] SKIP_SYNC=1 set; skipping.')
@@ -39,6 +40,10 @@ const GUIDE_META = {
     order: 5,
     description: 'Complete CLI command reference, config.toml settings, and bundled runtimes.',
   },
+  'site-maintenance.md': {
+    order: 6,
+    description: 'Static/dynamic auditing, build reversing, GSC sitemaps, and agentic SEO toolkit for contributors.',
+  },
 }
 
 const GUIDE_SLUGS = {
@@ -47,6 +52,7 @@ const GUIDE_SLUGS = {
   'connecting-clients.md': '/span/guides/connecting-clients/',
   'mcp-servers.md': '/span/guides/mcp-servers/',
   'cli-and-config.md': '/span/guides/cli-and-config/',
+  'site-maintenance.md': '/span/guides/site-maintenance/',
 }
 
 function extractTitleAndBody(raw, fallbackTitle) {
@@ -143,19 +149,48 @@ async function main() {
     const publicBrand = path.join(targetDir, 'public', 'brand')
     const srcBrand = path.join(targetDir, 'src', 'assets', 'brand')
     const publicScreens = path.join(targetDir, 'public', 'screenshots')
+    const srcScreens = path.join(targetDir, 'src', 'assets', 'screenshots')
     await fs.mkdir(publicBrand, { recursive: true })
     await fs.mkdir(srcBrand, { recursive: true })
     await fs.mkdir(publicScreens, { recursive: true })
+    await fs.mkdir(srcScreens, { recursive: true })
 
     for (const file of await fs.readdir(path.join(sourceDir, 'assets', 'brand'))) {
-      await fs.copyFile(path.join(sourceDir, 'assets', 'brand', file), path.join(publicBrand, file))
-      await fs.copyFile(path.join(sourceDir, 'assets', 'brand', file), path.join(srcBrand, file))
+      const srcFile = path.join(sourceDir, 'assets', 'brand', file)
+      await fs.copyFile(srcFile, path.join(srcBrand, file))
+      if (file === 'social-preview.png') {
+        await sharp(srcFile)
+          .png({ compressionLevel: 9, palette: true, quality: 85 })
+          .toFile(path.join(publicBrand, file))
+      } else {
+        await fs.copyFile(srcFile, path.join(publicBrand, file))
+      }
     }
+
+    const logoSrc = path.join(sourceDir, 'assets', 'brand', 'span-logo.png')
+    await Promise.all([
+      sharp(logoSrc)
+        .resize(48, 48)
+        .png({ compressionLevel: 9 })
+        .toFile(path.join(publicBrand, 'favicon-48.png')),
+      sharp(logoSrc)
+        .resize(180, 180)
+        .png({ compressionLevel: 9 })
+        .toFile(path.join(publicBrand, 'apple-touch-icon.png')),
+      sharp(logoSrc)
+        .resize(192, 192)
+        .png({ compressionLevel: 9 })
+        .toFile(path.join(publicBrand, 'icon-192.png')),
+      sharp(logoSrc)
+        .resize(512, 512)
+        .png({ compressionLevel: 9, palette: true })
+        .toFile(path.join(publicBrand, 'icon-512.png')),
+    ])
+
     for (const file of await fs.readdir(path.join(sourceDir, 'assets', 'screenshots'))) {
-      await fs.copyFile(
-        path.join(sourceDir, 'assets', 'screenshots', file),
-        path.join(publicScreens, file),
-      )
+      const srcFile = path.join(sourceDir, 'assets', 'screenshots', file)
+      await fs.copyFile(srcFile, path.join(publicScreens, file))
+      await fs.copyFile(srcFile, path.join(srcScreens, file))
     }
 
     const releasesDest = path.join(dataDest, 'releases.json')

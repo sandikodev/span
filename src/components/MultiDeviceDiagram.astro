@@ -1,13 +1,114 @@
-<section class="span-section not-content">
+---
+interface AgentRecipe {
+  id: string
+  tabLabel: string
+  tag: string
+  endpoint: string
+  prefix: string
+  summary: string
+  authNote: string
+  configJson: string
+}
+
+const agents: AgentRecipe[] = [
+  {
+    id: 'laptop',
+    tabLabel: 'Laptop',
+    tag: 'Span Laptop',
+    endpoint: 'https://laptop.domain/mcp',
+    prefix: 'laptop_fs_',
+    summary: 'Files + Git + Terminal via native supergateway',
+    authNote: '--apiKeyFile + Named Tunnel',
+    configJson: `{
+  "port": 8000,
+  "host": "127.0.0.1",
+  "outputTransport": "streamableHttp",
+  "stateful": true,
+  "mcpServers": {
+    "device": {
+      "path": "/",
+      "mcpServers": {
+        "files": {
+          "command": "npx",
+          "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/projects"],
+          "toolPrefix": "laptop_fs_",
+          "processSharing": "all"
+        }
+      }
+    }
+  }
+}`,
+  },
+  {
+    id: 'lab',
+    tabLabel: 'Lab PC',
+    tag: 'Span School / Lab PC',
+    endpoint: 'https://lab.domain/mcp',
+    prefix: 'lab_fs_',
+    summary: 'Scoped read-only folders via official filesystem MCP',
+    authNote: 'Quick or Named Tunnel + read-only path',
+    configJson: `{
+  "port": 8000,
+  "host": "127.0.0.1",
+  "outputTransport": "streamableHttp",
+  "stateful": true,
+  "mcpServers": {
+    "device": {
+      "path": "/",
+      "mcpServers": {
+        "lab_docs": {
+          "command": "npx",
+          "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/shared-notes"],
+          "toolPrefix": "lab_fs_",
+          "processSharing": "all"
+        }
+      }
+    }
+  }
+}`,
+  },
+  {
+    id: 'server',
+    tabLabel: 'Server',
+    tag: 'Span Headless Server',
+    endpoint: 'https://srv.domain/mcp',
+    prefix: 'srv_cmd_',
+    summary: 'Docker, GPUs, databases, build logs over CLI supervisor',
+    authNote: 'Named Tunnel + Cloudflare Access + --apiKeyFile',
+    configJson: `{
+  "port": 8000,
+  "host": "127.0.0.1",
+  "outputTransport": "streamableHttp",
+  "stateful": true,
+  "mcpServers": {
+    "device": {
+      "path": "/",
+      "mcpServers": {
+        "commander": {
+          "command": "npx",
+          "args": ["-y", "@wonderwhy-er/desktop-commander"],
+          "toolPrefix": "srv_cmd_",
+          "processSharing": "all"
+        }
+      }
+    }
+  }
+}`,
+  },
+]
+---
+
+<section id="multi-device" class="span-section not-content">
   <div class="span-section-head">
     <h2>One Cloud AI Brain · Multiple "Span Agents"</h2>
     <p>
       Keep your project memory and chat history inside your favorite cloud WebUI while each
-      machine stays connected under its own tunnel endpoint and permission boundary.
+      machine stays connected under its own tunnel endpoint and permission boundary. Select a
+      device below to inspect its isolated <code>servers.json</code> recipe.
     </p>
   </div>
 
-  <div class="span-arch-diagram">
+  <div class="span-arch-diagram" data-agent-explorer>
     <div class="span-arch-node span-arch-coordinator">
       <div class="span-node-tag">Cloud AI WebUI Coordinator</div>
       <strong class="span-arch-title">
@@ -18,31 +119,142 @@
       </p>
     </div>
 
-    <div class="span-flow-row">
-      <div class="span-arch-node">
-        <div class="span-node-tag">Span Laptop</div>
-        <strong class="span-arch-endpoint"><code>https://laptop.domain/mcp</code></strong>
-        <p class="span-arch-desc">
-          <code>toolPrefix: "laptop_"</code><br />
-          Files + Git + Terminal via native <code>supergateway</code>
-        </p>
+    <div class="span-arch-connector" aria-hidden="true">
+      <span class="span-connector-stem"></span>
+      <span class="span-connector-bar"></span>
+    </div>
+
+    <div class="span-agent-explorer-body">
+      <div class="span-flow-row" aria-label="Select Span Agent device">
+        {
+          agents.map((agent, idx) => (
+            <button
+              type="button"
+              class:list={['span-arch-node', 'span-agent-btn', idx === 0 && 'is-active']}
+              data-agent-select={agent.id}
+              aria-pressed={idx === 0 ? 'true' : 'false'}
+            >
+              <span class="span-agent-btn-head">
+                <span class="span-node-tag">{agent.tag}</span>
+                <span class="span-mobile-tab-text">{agent.tabLabel}</span>
+              </span>
+              <strong class="span-arch-endpoint">
+                <code>{agent.endpoint}</code>
+              </strong>
+              <span class="span-arch-desc">
+                <code>toolPrefix: "{agent.prefix}"</code>
+                <br />
+                {agent.summary}
+              </span>
+            </button>
+          ))
+        }
       </div>
-      <div class="span-arch-node">
-        <div class="span-node-tag">Span School / Lab PC</div>
-        <strong class="span-arch-endpoint"><code>https://lab.domain/mcp</code></strong>
-        <p class="span-arch-desc">
-          <code>toolPrefix: "lab_"</code><br />
-          Scoped read-only folders via official filesystem MCP
-        </p>
-      </div>
-      <div class="span-arch-node">
-        <div class="span-node-tag">Span Headless Server</div>
-        <strong class="span-arch-endpoint"><code>https://srv.domain/mcp</code></strong>
-        <p class="span-arch-desc">
-          <code>toolPrefix: "srv_"</code><br />
-          Docker, GPUs, databases, build logs over CLI supervisor
-        </p>
+
+      <div class="span-recipe-panel">
+        <div class="span-recipe-head">
+          <div class="span-recipe-meta">
+            <span class="span-badge span-badge-info" data-recipe-badge>
+              prefix: {agents[0].prefix}
+            </span>
+            <span class="span-meta" data-recipe-auth>{agents[0].authNote}</span>
+          </div>
+          <button type="button" class="span-copy-chip" data-recipe-copy>
+            Copy servers.json
+          </button>
+        </div>
+
+        <div class="span-recipe-panels">
+          {
+            agents.map((agent, idx) => (
+              <pre
+                class="span-recipe-pre"
+                data-agent-panel={agent.id}
+                hidden={idx !== 0}
+              ><code>{agent.configJson}</code></pre>
+            ))
+          }
+        </div>
+        <span class="sr-only" aria-live="polite" data-recipe-status></span>
       </div>
     </div>
   </div>
 </section>
+
+<script is:inline>
+  ;(() => {
+    const root = document.querySelector('[data-agent-explorer]')
+    if (!root) return
+
+    const meta = {
+      laptop: { prefix: 'prefix: laptop_fs_', auth: '--apiKeyFile + Named Tunnel' },
+      lab: { prefix: 'prefix: lab_fs_', auth: 'Quick or Named Tunnel + read-only path' },
+      server: { prefix: 'prefix: srv_cmd_', auth: 'Named Tunnel + Cloudflare Access + --apiKeyFile' },
+    }
+
+    const buttons = root.querySelectorAll('[data-agent-select]')
+    const panels = root.querySelectorAll('[data-agent-panel]')
+    const badgeEl = root.querySelector('[data-recipe-badge]')
+    const authEl = root.querySelector('[data-recipe-auth]')
+    const copyBtn = root.querySelector('[data-recipe-copy]')
+    const statusEl = root.querySelector('[data-recipe-status]')
+
+    let activeId = 'laptop'
+
+    const selectAgent = (id) => {
+      activeId = id
+      buttons.forEach((btn) => {
+        const active = btn.getAttribute('data-agent-select') === id
+        btn.classList.toggle('is-active', active)
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false')
+      })
+      panels.forEach((panel) => {
+        panel.toggleAttribute('hidden', panel.getAttribute('data-agent-panel') !== id)
+      })
+      const info = meta[id]
+      if (info && badgeEl && authEl) {
+        badgeEl.textContent = info.prefix
+        authEl.textContent = info.auth
+      }
+    }
+
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-agent-select')
+        if (id) selectAgent(id)
+      })
+    })
+
+    const copyText = async (text) => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text)
+          return true
+        }
+      } catch {}
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      const ok = document.execCommand('copy')
+      ta.remove()
+      return ok
+    }
+
+    copyBtn?.addEventListener('click', async () => {
+      const activePanel = root.querySelector(`[data-agent-panel="${activeId}"] code`)
+      const text = activePanel?.textContent ?? ''
+      if (!text) return
+      const ok = await copyText(text)
+      if (ok && copyBtn) {
+        copyBtn.textContent = 'Copied!'
+        if (statusEl) statusEl.textContent = `Copied ${activeId} servers.json to clipboard.`
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy servers.json'
+        }, 1600)
+      }
+    })
+  })()
+</script>

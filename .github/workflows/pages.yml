@@ -60,7 +60,9 @@ jobs:
         working-directory: site-src
         run: |
           bun install --frozen-lockfile
+          bun run check
           SKIP_SYNC=1 bun run build
+          bun run audit
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v5

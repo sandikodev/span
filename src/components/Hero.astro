@@ -1,0 +1,9 @@
+---
+import StarlightHero from '@astrojs/starlight/components/Hero.astro'
+
+const { data } = Astro.locals.starlightRoute.entry
+const { title = data.title, tagline, image, actions = [] } = data.hero || {}
+const hasHeroContent = Boolean(title || tagline || image || actions.length > 0)
+---
+
+{hasHeroContent && <StarlightHero />}

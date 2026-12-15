@@ -10,6 +10,7 @@
     "prebuild": "bun scripts/sync-docs.mjs",
     "check": "astro check",
     "build": "astro build",
+    "audit": "bun scripts/audit-site.mjs",
     "preview": "astro preview"
   },
   "dependencies": {

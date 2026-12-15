@@ -1,0 +1,46 @@
+---
+import { runtimes } from '../lib/releases'
+---
+
+<figure class="span-hero-diagram" aria-label="Span architecture schematic: local supergateway bridged over cloudflared to cloud AI platforms">
+  <div class="span-diagram-topbar">
+    <span class="span-node-tag">LOCAL-TO-CLOUD BRIDGE</span>
+    <span class="span-badge span-badge-info">Streamable HTTP · /mcp</span>
+  </div>
+
+  <div class="span-arch-bridge" aria-hidden="true">
+    <div class="span-arch-pill">
+      <code>https://&lt;agent&gt;.trycloudflare.com/mcp</code>
+    </div>
+    <svg viewBox="0 0 320 58" class="span-arch-svg" fill="none">
+      <line x1="20" y1="48" x2="300" y2="48" class="span-arch-base" />
+      <path d="M 32 48 Q 160 -6 288 48" class="span-arch-track" />
+      <path d="M 32 48 Q 160 -6 288 48" class="span-arch-pulse" pathLength="100" />
+      <circle cx="32" cy="48" r="4.5" class="span-arch-node-dot" />
+      <circle cx="288" cy="48" r="4.5" class="span-arch-node-dot" />
+    </svg>
+    <div class="span-arch-sub">cloudflared outbound TLS</div>
+  </div>
+
+  <div class="span-diagram-stage">
+    <div class="span-pier">
+      <div class="span-pier-label">Your Device</div>
+      <strong class="span-pier-title">supergateway</strong>
+      <code class="span-pier-meta">127.0.0.1:8000</code>
+    </div>
+
+    <div class="span-pier span-pier-cloud">
+      <div class="span-pier-label">Cloud AI WebUI</div>
+      <strong class="span-pier-title">Gemini · ChatGPT · Claude</strong>
+      <span class="span-pier-meta">Kimi · DeepSeek · Cursor</span>
+    </div>
+  </div>
+
+  <figcaption class="span-diagram-footer">
+    <span>0 wrapper layers</span>
+    <span aria-hidden="true">·</span>
+    <span>Bundled Node {runtimes.node_version}</span>
+    <span aria-hidden="true">·</span>
+    <span>CLI + Desktop GUI</span>
+  </figcaption>
+</figure>

@@ -25,67 +25,114 @@ function getAssetExtension(name: string): string {
   </div>
 
   <div class="span-download-grid">
-    {binaryAssets.map((item) => (
-      <div
-        class={`span-dl-card ${item.recommended ? 'recommended' : ''}`}
-        data-platform={item.platform}
-      >
-        <div class="span-dl-top">
-          <div class="span-node-tag">{item.platform.toUpperCase()}</div>
-          <h3>{item.label}</h3>
-          <p class="span-dl-subtitle">{item.subtitle}</p>
-        </div>
+    {
+      binaryAssets.map((item) => {
+        const isPrimaryDefault = item.order === 1
+        return (
+          <div
+            class:list={['span-dl-card', isPrimaryDefault && 'recommended']}
+            data-platform={item.platform}
+            data-primary-order={item.order}
+          >
+            <div class="span-dl-top">
+              <div class="span-node-tag">{item.platform.toUpperCase()}</div>
+              <h3>{item.label}</h3>
+              <p class="span-dl-subtitle">{item.subtitle}</p>
+            </div>
 
-        <div class="span-meta">
-          {formatBytes(item.asset.size)}
-          {item.asset.digest ? ` · ${item.asset.digest.replace('sha256:', '').slice(0, 14)}…` : ''}
-        </div>
+            <div class="span-meta">
+              {formatBytes(item.asset.size)}
+              {item.asset.digest
+                ? ` · ${item.asset.digest.replace('sha256:', '').slice(0, 14)}…`
+                : ' · SHA256 in release'}
+            </div>
 
-        <a class="span-btn span-btn-primary span-dl-btn" href={item.asset.browser_download_url}>
-          Download ({getAssetExtension(item.asset.name)})
-        </a>
-      </div>
-    ))}
+            <a
+              class:list={[
+                'span-btn',
+                'span-dl-btn',
+                isPrimaryDefault ? 'span-btn-primary' : 'span-btn-secondary',
+              ]}
+              href={item.asset.browser_download_url}
+            >
+              Download ({getAssetExtension(item.asset.name)})
+            </a>
+          </div>
+        )
+      })
+    }
   </div>
 
-  <div class="span-source-bar">
+  <div class="span-source-bar" data-source-bar>
     <div class="span-source-info">
-      <div class="span-node-tag">MACOS / OTHER OS</div>
+      <div class="span-node-tag">MACOS / ARM64 / SOURCE</div>
       <div class="span-source-title">
         <strong>Build from Source (Cargo)</strong>
         <code>cargo install --path . --locked</code>
       </div>
       <p class="span-source-meta">
         macOS, ARM64, or headless servers (Rust 1.89+).
-        {checksums && (
-          <>
-            {' '}Verify archives with{' '}
-            <a href={checksums.asset.browser_download_url}><code>SHA256SUMS</code></a> ·
-          </>
-        )}{' '}
+        {
+          checksums && (
+            <>
+              {' '}
+              Verify archives with{' '}
+              <a href={checksums.asset.browser_download_url}>
+                <code>SHA256SUMS</code>
+              </a>{' '}
+              ·
+            </>
+          )
+        }{' '}
         <a href="/span/releases/">Full release details &amp; checksums →</a>
       </p>
     </div>
     <div class="span-source-actions">
-      <a class="span-btn span-btn-secondary" href="/span/guides/getting-started/">
+      <a class="span-btn span-btn-secondary" data-source-cta href="/span/guides/getting-started/">
         Source Install Guide
       </a>
     </div>
   </div>
 </section>
 
-<script>
-  const ua = navigator.userAgent.toLowerCase()
-  const hint = document.getElementById('span-os-hint')
-  let detected = ''
-  if (ua.includes('windows')) detected = 'windows'
-  else if (ua.includes('linux')) detected = 'linux'
-  else if (ua.includes('mac os') || ua.includes('macintosh')) detected = 'macos'
+<script is:inline>
+  ;(() => {
+    const uaDataPlatform = (navigator.userAgentData?.platform || '').toLowerCase()
+    const ua = navigator.userAgent.toLowerCase()
+    const platformStr = uaDataPlatform || ua
+    const isArm = /\b(arm64|aarch64|apple)\b/.test(ua) && !ua.includes('x86_64')
 
-  if (detected && hint) {
-    document.querySelectorAll('.span-dl-card[data-platform]').forEach((el) => {
-      const p = el.getAttribute('data-platform')
-      if (p !== detected) el.classList.remove('recommended')
+    let targetOrder = '1'
+    let useSource = false
+
+    if (platformStr.includes('mac') || platformStr.includes('iphone') || platformStr.includes('ipad')) {
+      useSource = true
+    } else if (platformStr.includes('linux')) {
+      if (isArm) useSource = true
+      else targetOrder = '3'
+    } else if (platformStr.includes('win')) {
+      if (isArm) useSource = true
+      else targetOrder = '1'
+    }
+
+    const cards = document.querySelectorAll('.span-dl-card[data-primary-order]')
+    const sourceBar = document.querySelector('[data-source-bar]')
+    const sourceCta = document.querySelector('[data-source-cta]')
+
+    cards.forEach((card) => {
+      const match = !useSource && card.getAttribute('data-primary-order') === targetOrder
+      card.classList.toggle('recommended', match)
+      const btn = card.querySelector('.span-dl-btn')
+      if (btn) {
+        btn.classList.toggle('span-btn-primary', match)
+        btn.classList.toggle('span-btn-secondary', !match)
+      }
     })
-  }
+
+    if (useSource && sourceBar && sourceCta) {
+      sourceBar.classList.add('recommended')
+      sourceCta.classList.remove('span-btn-secondary')
+      sourceCta.classList.add('span-btn-primary')
+    }
+  })()
 </script>

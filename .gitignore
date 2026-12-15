@@ -5,6 +5,7 @@ _main/
 public/brand/
 public/screenshots/
 src/assets/brand/
+src/assets/screenshots/
 src/content/docs/guides/
 src/content/docs/changelog.md
 src/data/runtimes.json

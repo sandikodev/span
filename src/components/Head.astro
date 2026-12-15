@@ -1,0 +1,91 @@
+---
+import StarlightHead from '@astrojs/starlight/components/Head.astro'
+import spaceGrotesk600 from '@fontsource/space-grotesk/files/space-grotesk-latin-600-normal.woff2?url'
+import ibmPlexSans400 from '@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?url'
+import { getLatestRelease } from '../lib/releases'
+
+const { entry } = Astro.locals.starlightRoute
+const latest = getLatestRelease()
+const version = latest?.tag_name?.replace(/^v/, '') ?? '0.1.0'
+const pathname = Astro.url.pathname.replace(/\/$/, '') || '/'
+const base = '/span'
+const isHome = pathname === base || pathname === '/'
+const isReleases = pathname === `${base}/releases`
+
+const schemas: Record<string, unknown>[] = []
+
+if (isHome || isReleases) {
+  schemas.push({
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name: 'Span',
+    applicationCategory: 'DeveloperApplication',
+    operatingSystem: 'Windows, Linux, macOS',
+    softwareVersion: version,
+    license: 'https://opensource.org/licenses/MIT',
+    url: 'https://sandikodev.github.io/span/',
+    downloadUrl: latest?.html_url ?? 'https://github.com/sandikodev/span/releases',
+    description:
+      'Local-first native bridge exposing laptops, workstations, and servers as named Span Agents to Gemini, ChatGPT, Claude, and other cloud AI platforms via supergateway and cloudflared.',
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'USD',
+    },
+  })
+}
+
+if (isHome) {
+  schemas.push({
+    '@context': 'https://schema.org',
+    '@type': 'WebSite',
+    name: 'Span',
+    url: 'https://sandikodev.github.io/span/',
+    description:
+      'Documentation, releases, and architecture reference for Span multi-device MCP bridge.',
+  })
+} else {
+  const crumbs = [
+    {
+      '@type': 'ListItem',
+      position: 1,
+      name: 'Home',
+      item: 'https://sandikodev.github.io/span/',
+    },
+    {
+      '@type': 'ListItem',
+      position: 2,
+      name: entry.data.title,
+      item: Astro.site ? new URL(Astro.url.pathname, Astro.site).href : Astro.url.href,
+    },
+  ]
+  schemas.push({
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: crumbs,
+  })
+}
+---
+
+<StarlightHead />
+<link rel="preload" as="font" type="font/woff2" href={spaceGrotesk600} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={ibmPlexSans400} crossorigin />
+<link rel="apple-touch-icon" sizes="180x180" href="/span/brand/apple-touch-icon.png" />
+<link rel="manifest" href="/span/manifest.webmanifest" />
+<link
+  rel="alternate"
+  type="text/plain"
+  title="LLMs Documentation Index"
+  href="https://sandikodev.github.io/span/llms.txt"
+/>
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8fafc" />
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090d16" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<meta property="og:image:width" content="1280" />
+<meta property="og:image:height" content="640" />
+<meta property="og:image:alt" content="Span — Native Multi-Device MCP Bridge" />
+{
+  schemas.map((schema) => (
+    <script type="application/ld+json" set:html={JSON.stringify(schema)} />
+  ))
+}

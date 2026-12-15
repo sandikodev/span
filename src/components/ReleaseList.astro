@@ -12,55 +12,267 @@ import { formatBytes, releases, renderReleaseNotesHtml, runtimes } from '../lib/
     </p>
   </div>
 
-  {releases.map((rel) => (
-    <article class="span-card span-release-card">
-      <div class="span-release-header">
-        <div class="span-release-title-row">
-          <h2>{rel.tag_name}</h2>
-          {rel.prerelease && <span class="span-node-tag">Pre-release</span>}
+  {
+    releases.map((rel) => (
+      <article class="span-card span-release-card">
+        <div class="span-release-header">
+          <div class="span-release-title-row">
+            <h2>{rel.tag_name}</h2>
+            {rel.prerelease && <span class="span-badge span-badge-warning">Pre-release</span>}
+          </div>
+          <span class="span-meta span-release-meta">
+            Published {new Date(rel.published_at).toISOString().slice(0, 10)} ·{' '}
+            <a href={rel.html_url} target="_blank" rel="noopener noreferrer">
+              View on GitHub
+            </a>
+          </span>
         </div>
-        <span class="span-meta">
-          Published {new Date(rel.published_at).toISOString().slice(0, 10)} ·{' '}
-          <a href={rel.html_url} target="_blank" rel="noopener">View on GitHub</a>
-        </span>
-      </div>
 
-      {rel.body && (
-        <div class="span-release-notes" set:html={renderReleaseNotesHtml(rel.body)} />
-      )}
+        {rel.body && (
+          <div class="span-release-notes" set:html={renderReleaseNotesHtml(rel.body)} />
+        )}
 
-      <div class="span-table-wrap">
-        <table class="span-release-table">
-          <thead>
-            <tr>
-              <th>Artifact</th>
-              <th>Size</th>
-              <th>Digest (SHA256)</th>
-              <th>Download</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rel.assets.map((asset) => (
+        <div class="span-table-wrap">
+          <table class="span-release-table">
+            <thead>
               <tr>
-                <td data-label="Artifact">
-                  <code>{asset.name}</code>
-                </td>
-                <td data-label="Size" class="span-tabular">
-                  {formatBytes(asset.size)}
-                </td>
-                <td data-label="Digest (SHA256)" class="span-tabular">
-                  <code>{asset.digest ? asset.digest.replace('sha256:', '').slice(0, 16) + '…' : '—'}</code>
-                </td>
-                <td data-label="Download">
-                  <a class="span-release-dl-link" href={asset.browser_download_url}>
-                    Download
-                  </a>
-                </td>
+                <th>Artifact</th>
+                <th>Size</th>
+                <th>Digest (SHA256)</th>
+                <th>Download</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </article>
-  ))}
+            </thead>
+            <tbody>
+              {rel.assets.map((asset) => (
+                <tr>
+                  <td data-label="Artifact">
+                    <code>{asset.name}</code>
+                  </td>
+                  <td data-label="Size" class="span-tabular">
+                    {formatBytes(asset.size)}
+                  </td>
+                  <td data-label="Digest (SHA256)" class="span-tabular">
+                    <code title={asset.digest ?? ''}>
+                      {asset.digest ? asset.digest.replace('sha256:', '').slice(0, 14) + '…' : '—'}
+                    </code>
+                  </td>
+                  <td data-label="Download">
+                    <a class="span-release-dl-link" href={asset.browser_download_url}>
+                      Download
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </article>
+    ))
+  }
 </section>
+
+<style>
+  .span-releases-section {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    margin-top: 1.5rem;
+  }
+
+  .span-runtime-card h3 {
+    margin: 0 0 0.45rem;
+    font-size: 1.05rem;
+    color: var(--span-text-primary);
+  }
+
+  .span-runtime-card p {
+    margin: 0;
+    font-size: 0.93rem;
+    line-height: 1.6;
+    color: var(--span-text-secondary);
+  }
+
+  .span-release-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .span-release-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+
+  .span-release-title-row h2 {
+    margin: 0;
+    font-size: 1.35rem;
+    color: var(--span-text-primary);
+  }
+
+  .span-release-meta {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .span-release-notes {
+    margin: 0 0 1rem;
+    color: var(--span-text-secondary);
+    font-size: 0.94rem;
+    line-height: 1.6;
+  }
+
+  .span-release-notes :global(h3),
+  .span-release-notes :global(h4) {
+    margin: 0.85rem 0 0.35rem;
+    font-size: 1rem;
+    color: var(--span-text-primary);
+  }
+
+  .span-release-notes :global(p) {
+    margin: 0 0 0.6rem;
+  }
+
+  .span-release-notes :global(ul) {
+    margin: 0 0 0.65rem;
+    padding-left: 1.25rem;
+  }
+
+  .span-release-notes :global(li) {
+    margin-bottom: 0.25rem;
+  }
+
+  .span-release-notes :global(strong) {
+    color: var(--span-text-primary);
+    font-weight: 600;
+  }
+
+  .span-release-table {
+    display: table;
+    width: 100%;
+    min-width: 100%;
+    border-collapse: collapse;
+    border-spacing: 0;
+    margin: 0;
+    font-size: 0.9rem;
+  }
+
+  .span-tabular {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .span-tabular :global(code) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+
+  .span-release-dl-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 0.45rem;
+    border: 1px solid var(--span-border-hairline);
+    background: var(--span-btn-secondary-bg);
+    color: var(--span-text-primary) !important;
+    font-size: 0.84rem;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    text-decoration: none !important;
+  }
+
+  .span-release-dl-link:hover {
+    border-color: var(--span-accent);
+    background: var(--span-btn-secondary-bg-hover);
+  }
+
+  @media (max-width: 640px) {
+    .span-release-card .span-table-wrap {
+      overflow-x: visible;
+      border: none;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table {
+      display: block !important;
+      width: 100% !important;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table thead {
+      display: none;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table tbody {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table tr {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+      padding: 0.85rem 0.95rem;
+      border-radius: 0.65rem;
+      border: 1px solid var(--span-border-hairline);
+      background: var(--span-bg-subtle);
+    }
+
+    .span-release-card .span-table-wrap .span-release-table td {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0 !important;
+      border-bottom: none;
+      white-space: normal;
+      text-align: right;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table td::before {
+      content: attr(data-label);
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--span-text-secondary);
+      flex-shrink: 0;
+      text-align: left;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table td[data-label='Artifact'] {
+      flex-direction: column;
+      align-items: flex-start;
+      text-align: left;
+      gap: 0.25rem;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table td[data-label='Artifact'] code {
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table td[data-label='Download'] {
+      padding-top: 0.25rem !important;
+    }
+
+    .span-release-card .span-table-wrap .span-release-table td[data-label='Download']::before {
+      display: none;
+    }
+
+    .span-release-dl-link {
+      width: 100%;
+      min-height: 44px;
+      font-size: 0.92rem;
+      border-radius: 0.6rem;
+    }
+  }
+</style>

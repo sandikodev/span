@@ -1,16 +1,17 @@
 ---
-title: Span — Connect All Your Devices to Cloud AI
-description: Turn any laptop, school PC, desktop, or headless server into a named Span Agent reachable from Gemini, ChatGPT, Claude, and other cloud AI platforms.
+title: Span — Connect All Your Devices to One Cloud AI
+description: Local-first native bridge connecting your laptops, PCs, and servers as named Span Agents to Gemini, ChatGPT, Claude, Kimi, and DeepSeek through supergateway + tunnel.
 template: splash
 editUrl: false
 hero:
-  title: ''
+  title: ""
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components'
 import LandingHero from '../../components/LandingHero.astro'
 import MultiDeviceDiagram from '../../components/MultiDeviceDiagram.astro'
 import DownloadMatrix from '../../components/DownloadMatrix.astro'
+import SpanControlSurface from '../../components/SpanControlSurface.astro'
 
 <LandingHero />
 
@@ -18,7 +19,7 @@ import DownloadMatrix from '../../components/DownloadMatrix.astro'
 
 <DownloadMatrix />
 
-<section class="span-section">
+<section id="cli-install" class="span-section">
   <div class="span-section-head not-content">
     <h2>Practical CLI &amp; Shell Installation</h2>
     <p>Prefer the terminal or setting up a headless server? Copy the snippet for your environment.</p>
@@ -41,7 +42,7 @@ import DownloadMatrix from '../../components/DownloadMatrix.astro'
     </TabItem>
     <TabItem label="Windows">
       ```powershell title="Windows PowerShell"
-      # Recommended: download and launch the signed-layout MSI installer
+      # Recommended: download and launch the Windows MSI installer
       Invoke-WebRequest https://github.com/sandikodev/span/releases/latest/download/span-0.1.0-x86_64.msi -OutFile span.msi
       Start-Process msiexec.exe -Wait -ArgumentList '/i span.msi'
       span config init; span doctor; span start
@@ -68,16 +69,14 @@ import DownloadMatrix from '../../components/DownloadMatrix.astro'
   </Tabs>
 </section>
 
-<section class="span-section not-content">
+<section id="control-center" class="span-section not-content">
   <div class="span-section-head">
     <h2>Desktop Control Center &amp; Clean Separation</h2>
-    <p>Manage everything over SSH/CLI or open the native desktop window with <code>span ui</code>.</p>
+    <p>Inspect the native <code>Overview</code> and <code>Logs</code> tabs from <code>span ui</code> or drive the exact same supervisor over SSH and JSON.</p>
   </div>
 
   <div class="span-showcase-grid">
-    <div class="span-showcase-media">
-      <img src="/span/screenshots/overview.png" alt="Span Desktop Control Center" />
-    </div>
+    <SpanControlSurface />
 
     <div class="span-feature-stack">
       <div class="span-card span-feature-card">
@@ -89,7 +88,7 @@ import DownloadMatrix from '../../components/DownloadMatrix.astro'
         </div>
         <div class="span-feature-body">
           <h3>Zero Protocol Wrapper</h3>
-          <p><code>supergateway</code> runs natively on loopback and the tunnel routes straight to its port. Zero hidden relay layers.</p>
+          <p><code>supergateway</code> runs natively on loopback and the tunnel routes straight to its port. Zero hidden relay layers or custom auth proxies.</p>
         </div>
       </div>
 
@@ -101,21 +100,21 @@ import DownloadMatrix from '../../components/DownloadMatrix.astro'
         </div>
         <div class="span-feature-body">
           <h3>Community MCP Ecosystem</h3>
-          <p>Plug in official Filesystem, DesktopCommander, Playwright, Git, or Docker MCP servers tailored to each machine.</p>
+          <p>Plug in official Filesystem, DesktopCommander, Playwright, Git, or Docker MCP servers tailored cleanly per machine.</p>
         </div>
       </div>
 
       <div class="span-card span-feature-card">
         <div class="span-feature-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="23 4 23 10 17 10" />
-            <polyline points="1 20 1 14 7 14" />
-            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <line x1="8" y1="20" x2="16" y2="20" />
+            <line x1="12" y1="16" x2="12" y2="20" />
           </svg>
         </div>
         <div class="span-feature-body">
-          <h3>Always Synced with Source</h3>
-          <p>Every guide on this site is synced automatically from <a href="https://github.com/sandikodev/span/tree/main/docs/guides" target="_blank" rel="noopener"><code>main/docs/guides</code></a>.</p>
+          <h3>Headless CLI &amp; Tray Parity</h3>
+          <p>Run <code>span doctor</code>, <code>span start</code>, and <code>span status --json</code> on headless servers—or manage the same stack from the system tray.</p>
         </div>
       </div>
     </div>

@@ -1,5 +1,6 @@
 ---
 import { getLatestRelease } from '../lib/releases'
+import HeroBridgeDiagram from './HeroBridgeDiagram.astro'
 
 const latest = getLatestRelease()
 const tag = latest?.tag_name ?? 'v0.1.0-alpha.1'
@@ -12,7 +13,7 @@ const tag = latest?.tag_name ?? 'v0.1.0-alpha.1'
       <span aria-hidden="true">·</span>
       <span>MIT Open Source</span>
     </div>
-    <h1>Connect all your devices to the Cloud AI you already use.</h1>
+    <h1 id="_top" data-page-title>Connect all your devices to the Cloud AI you already use.</h1>
     <p class="span-lead">
       Turn any laptop, school PC, workstation, or headless Linux server into a named
       <strong>Span Agent</strong> reachable from <strong>Gemini</strong>, <strong>ChatGPT</strong>,
@@ -26,14 +27,14 @@ const tag = latest?.tag_name ?? 'v0.1.0-alpha.1'
         class="span-btn span-btn-secondary"
         href="https://github.com/sandikodev/span/tree/standalone"
         target="_blank"
-        rel="noopener"
+        rel="noopener noreferrer"
       >
         Standalone CLI
       </a>
     </div>
   </div>
 
-  <div class="span-hero-media span-media-frame">
-    <img src="/span/brand/span-hero.gif" alt="Span bridge banner" />
+  <div class="span-hero-media">
+    <HeroBridgeDiagram />
   </div>
 </section>
