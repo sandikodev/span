@@ -60,10 +60,10 @@ jobs:
         run: |
           bun site-src/scripts/sync-docs.mjs --source "$PWD/main-ref" --target "$PWD/site-src"
 
-      - name: Check types, build Astro site, and run static audit
+      - name: Typecheck, build Astro site, and run static audit
         working-directory: site-src
         run: |
-          bun run check
+          bun run typecheck
           SKIP_SYNC=1 bun run build
           bun run audit
 
