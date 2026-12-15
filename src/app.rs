@@ -558,6 +558,7 @@ impl App for SpanApp {
                 activated = true;
             }
             if activated {
+                crate::gui::log_gui_line("single-instance activation: opening window");
                 self.opening_window = true;
                 app.open_window(Window::MAIN, main_window_options(self.icon_bitmap.clone()));
                 app.focus_window(Window::MAIN);

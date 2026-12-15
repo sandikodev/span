@@ -41,15 +41,42 @@ pub fn managed_bin_dir() -> PathBuf {
 /// Bundled runtimes shipped beside the executable in portable/bundled
 /// release archives (`<exe-dir>/runtimes/`). Highest precedence:
 /// a bundled archive is self-contained and version-pinned by build.
+/// Bundled-layout candidates for a given executable directory:
+/// portable archives put `runtimes/` beside the exe, while the
+/// Windows MSI installs `bin/span.exe` with `runtimes/` one level
+/// up (`Program Files\Span\runtimes\`). Both are probed.
+fn bundled_candidates(exe_dir: &Path) -> Vec<PathBuf> {
+    vec![
+        exe_dir.join("runtimes"),
+        exe_dir.join("..").join("runtimes"),
+    ]
+}
+
+/// Existing bundled runtime roots beside this executable (see
+/// `bundled_candidates`). Empty when no bundled layout is present.
+pub fn bundled_roots() -> Vec<PathBuf> {
+    let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.to_path_buf()))
+    else {
+        return Vec::new();
+    };
+    bundled_candidates(&exe_dir)
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+/// Primary bundled root (first existing, else the portable-archive
+/// location). Prefer `bundled_roots()` for detection.
 pub fn bundled_root() -> PathBuf {
+    if let Some(first) = bundled_roots().into_iter().next() {
+        return first;
+    }
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join("runtimes")))
         .unwrap_or_else(|| managed_root().join("bundled"))
-}
-
-fn bundled_present() -> bool {
-    bundled_root().is_dir()
 }
 
 pub fn supergateway_prefix() -> PathBuf {
@@ -116,10 +143,7 @@ fn prepend_dirs_for(
     found_node: bool,
 ) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if bundled_present() {
-        roots.push(bundled_root());
-    }
+    let mut roots: Vec<PathBuf> = bundled_roots();
     roots.push(managed_root());
     for root in &roots {
         if !found_cloudflared {
@@ -169,10 +193,10 @@ pub fn ensure_managed_path() {
 pub fn classify_source(
     path: &Path,
     managed_root: &Path,
-    bundled_root: &Path,
+    bundled_roots: &[PathBuf],
     home: &Path,
 ) -> &'static str {
-    if path.starts_with(bundled_root) {
+    if bundled_roots.iter().any(|root| path.starts_with(root)) {
         "bundled"
     } else if path.starts_with(managed_root) {
         "managed"
@@ -240,7 +264,8 @@ fn status_for(name: &str, resolved: Option<String>) -> ComponentStatus {
                 name: name.to_string(),
                 found: true,
                 version: probe_version(&path),
-                source: classify_source(&path, &managed_root(), &bundled_root(), &home).to_string(),
+                source: classify_source(&path, &managed_root(), &bundled_roots(), &home)
+                    .to_string(),
                 path: Some(path_str),
             }
         }
@@ -255,17 +280,27 @@ fn status_for(name: &str, resolved: Option<String>) -> ComponentStatus {
 }
 
 pub(crate) fn managed_candidate(name: &str) -> Option<PathBuf> {
-    let dirs: Vec<PathBuf> = match name {
-        "cloudflared" => vec![bundled_root().join("bin"), managed_bin_dir()],
-        "supergateway" => vec![
-            supergateway_bin_dir_under(&bundled_root().join("supergateway")),
-            supergateway_bin_dir_under(&supergateway_prefix()),
-            bundled_root(),
-            supergateway_prefix(),
-        ],
-        "node" => vec![node_bin_dir_under(&bundled_root()), node_bin_dir()],
-        _ => Vec::new(),
-    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for root in bundled_roots() {
+        match name {
+            "cloudflared" => dirs.push(root.join("bin")),
+            "supergateway" => {
+                dirs.push(supergateway_bin_dir_under(&root.join("supergateway")));
+                dirs.push(root.clone());
+            }
+            "node" => dirs.push(node_bin_dir_under(&root)),
+            _ => {}
+        }
+    }
+    match name {
+        "cloudflared" => dirs.push(managed_bin_dir()),
+        "supergateway" => {
+            dirs.push(supergateway_bin_dir_under(&supergateway_prefix()));
+            dirs.push(supergateway_prefix());
+        }
+        "node" => dirs.push(node_bin_dir()),
+        _ => {}
+    }
     let found = resolve_in_dirs(name, &dirs);
     // Only accept hits INSIDE the supplied dirs: resolve_in_dirs
     // falls back to the bare name when nothing matches, and a bare
@@ -385,17 +420,35 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn bundled_candidates_cover_portable_and_msi_layouts() {
+        let candidates = bundled_candidates(Path::new("/opt/span/bin"));
+        assert!(candidates.contains(&PathBuf::from("/opt/span/bin/runtimes")));
+        assert!(candidates.contains(&PathBuf::from("/opt/span/bin/../runtimes")));
+    }
+
     #[cfg(unix)]
     #[test]
     fn classify_source_by_path() {
         let managed = Path::new("/data/span/runtimes");
-        let bundled = Path::new("/opt/span/runtimes");
+        let bundled = vec![Path::new("/opt/span/runtimes").to_path_buf()];
         let home = Path::new("/home/user");
         assert_eq!(
             classify_source(
                 Path::new("/opt/span/runtimes/bin/cloudflared"),
                 managed,
-                bundled,
+                &bundled,
+                home
+            ),
+            "bundled"
+        );
+        // MSI layout: exe in bin/, runtimes one level up.
+        let msi_roots = vec![PathBuf::from("/opt/span/bin/../runtimes")];
+        assert_eq!(
+            classify_source(
+                Path::new("/opt/span/bin/../runtimes/bin/cloudflared"),
+                managed,
+                &msi_roots,
                 home
             ),
             "bundled"
@@ -404,7 +457,7 @@ mod tests {
             classify_source(
                 Path::new("/data/span/runtimes/bin/cloudflared"),
                 managed,
-                bundled,
+                &bundled,
                 home
             ),
             "managed"
@@ -413,7 +466,7 @@ mod tests {
             classify_source(
                 Path::new("/home/user/.local/bin/supergateway"),
                 managed,
-                bundled,
+                &bundled,
                 home
             ),
             "user-local"
@@ -422,7 +475,7 @@ mod tests {
             classify_source(
                 Path::new("/usr/local/bin/supergateway"),
                 managed,
-                bundled,
+                &bundled,
                 home
             ),
             "system"

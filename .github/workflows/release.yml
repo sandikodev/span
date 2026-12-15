@@ -85,22 +85,15 @@ jobs:
         run: cargo build --release --locked --bins
       - name: Install cargo-wix
         run: cargo install cargo-wix --locked --version $env:CARGO_WIX_VERSION
-      # windows-latest ships the legacy WiX v3 toolset (candle.exe/light.exe),
-      # which is what wix/main.wxs targets.
-      - name: Build MSI
-        run: cargo wix --nocapture
-      - name: Package Windows artifacts
+      - name: Stage bundle + pinned runtimes (zip + MSI harvest)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-          $version = $meta.packages[0].version
-          New-Item -ItemType Directory -Force release-assets | Out-Null
-
-          # Bundled zip: span binaries + pinned runtimes beside them
-          # (runtimes.json is the pin source of truth; layout must
-          # match src/platform/runtime.rs detector expectations).
-          # The MSI stays binaries-only (system components expected).
+          # Bundled layout (runtimes.json pins; detector contract in
+          # src/platform/runtime.rs): span binaries at bundle root,
+          # runtimes/{bin,supergateway,node-v<ver>-win-x64} beside them.
+          # The same staged tree feeds both the zip (Compress-Archive)
+          # and the MSI (heat harvest below, before cargo wix).
           $stage = "bundle"
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item "target/release/span.exe" $stage/
@@ -110,8 +103,8 @@ jobs:
           Copy-Item "CHANGELOG.md" $stage/
 
           $pins = Get-Content "runtimes.json" -Raw | ConvertFrom-Json
-          $dest = "$stage/runtimes"
-          New-Item -ItemType Directory -Force "$dest/bin" | Out-Null
+          $dest = "$stage\runtimes"
+          New-Item -ItemType Directory -Force "$dest\bin" | Out-Null
 
           $nodeZip = "node-v$($pins.node_version)-win-x64.zip"
           Invoke-WebRequest "https://nodejs.org/dist/v$($pins.node_version)/$nodeZip" -OutFile $nodeZip
@@ -126,15 +119,39 @@ jobs:
           $sha = [System.Security.Cryptography.SHA512]::Create()
           $sgBytes = $sha.ComputeHash([System.IO.File]::ReadAllBytes("$PWD/$sgTgz"))
           if ([Convert]::ToBase64String($sgBytes) -cne $pins.supergateway_tarball_sha512_b64) { throw "supergateway tarball sha512 mismatch" }
-          npm install -g --ignore-scripts --prefix "$dest/supergateway" "$PWD/$sgTgz"
+          npm install -g --ignore-scripts --prefix "$dest\supergateway" "$PWD/$sgTgz"
           if ($LASTEXITCODE -ne 0) { throw "npm install supergateway failed" }
 
-          Invoke-WebRequest "https://github.com/cloudflare/cloudflared/releases/download/$($pins.cloudflared_version)/cloudflared-windows-amd64.exe" -OutFile "$dest/bin/cloudflared.exe"
-          $cfHash = (Get-FileHash "$dest/bin/cloudflared.exe" -Algorithm SHA256).Hash.ToLower()
+          Invoke-WebRequest "https://github.com/cloudflare/cloudflared/releases/download/$($pins.cloudflared_version)/cloudflared-windows-amd64.exe" -OutFile "$dest\bin\cloudflared.exe"
+          $cfHash = (Get-FileHash "$dest\bin\cloudflared.exe" -Algorithm SHA256).Hash.ToLower()
           if ($cfHash -cne $pins.cloudflared_windows_amd64_sha256) { throw "cloudflared sha256 mismatch" }
 
+          # Harvest the staged runtimes tree into a WiX fragment the
+          # MSI build consumes (ComponentGroup RuntimesCg, referenced
+          # from wix/main.wxs). Generated per-build; never committed.
+          $heat = Get-Command heat.exe -ErrorAction SilentlyContinue
+          if (-not $heat) {
+            $found = Get-ChildItem "C:\Program Files (x86)\WiX Toolset*\bin\heat.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $heat = $found }
+          }
+          if (-not $heat) { throw "heat.exe not found (WiX v3 toolset required to harvest bundled runtimes for the MSI)" }
+          $heatPath = if ($heat.Source) { $heat.Source } else { $heat.FullName }
+          & $heatPath dir $dest -cg RuntimesCg -dr APPLICATIONFOLDER -gg -sfrag -out wix\runtimes-fragment.wxs
+          if ($LASTEXITCODE -ne 0) { throw "heat failed harvesting runtimes fragment" }
+      # windows-latest ships the legacy WiX v3 toolset (candle.exe/light.exe),
+      # which is what wix/main.wxs targets.
+      - name: Build MSI
+        run: cargo wix --nocapture
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = $meta.packages[0].version
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+
           $zip = "release-assets/span-$version-windows-x86_64.zip"
-          Compress-Archive -Force -Path "$stage/*" -DestinationPath $zip
+          Compress-Archive -Force -Path "bundle/*" -DestinationPath $zip
 
           $msi = Get-ChildItem -Path "target/wix" -Filter "span-*-x86_64.msi" |
             Sort-Object LastWriteTime -Descending |

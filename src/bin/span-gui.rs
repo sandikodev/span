@@ -35,9 +35,13 @@ fn main() -> ExitCode {
         }
     }
 
+    span::gui::install_gui_panic_hook();
     match span::gui::run(config, minimized) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
+            // GUI-subsystem binary: stderr is discarded on Windows,
+            // so the log file is the only durable record.
+            span::gui::log_gui_line(&format!("span-gui failed: {err}"));
             eprintln!("span-gui: {err}");
             ExitCode::FAILURE
         }

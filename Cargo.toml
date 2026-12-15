@@ -86,8 +86,8 @@ depends = "$auto"
 recommends = "nodejs | bun"
 extended-description = """\
 Span is a local-first native bridge that connects MCP servers and AI clients \
-through supergateway, a built-in OAuth 2.1 proxy, and a Cloudflare quick tunnel, \
-all supervised as one process tree.
+through supergateway and a tunnel provider (Cloudflare quick or named tunnel), \
+supervised as one process tree.
 
 The `span` binary is a complete CLI that works over SSH and on headless hosts: \
 `span doctor` checks the target environment, `span start/stop/restart` supervise \
@@ -95,8 +95,9 @@ the stack, `span status --json` and `span logs --follow` expose machine-readable
 state, and `span ui` opens the desktop control center. The desktop control \
 center is also available as `span-gui` for menu launchers.
 
-Span does not bundle Node.js/Bun, supergateway, or cloudflared; install them \
-with your package manager or the upstream installers and run `span doctor`.
+This package contains only the Span binaries; install Node.js >= 20 or Bun, \
+supergateway, and cloudflared with your package manager (the portable \
+tarball/zip releases bundle pinned runtimes), then run `span doctor`.
 """
 assets = [
     ["target/release/span", "usr/bin/", "755"],

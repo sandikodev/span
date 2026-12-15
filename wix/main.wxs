@@ -1,16 +1,15 @@
 <!--
   Span Windows Installer (MSI) source.
 
-  This is a plain WiX v3 source file with no templating placeholders, so it can
-  be built both by `cargo wix` on Windows (CI and releases) and by `wixl` from
-  msitools on Linux (local verification: scripts/verify.sh package).
+  Built by `cargo wix` on Windows (CI). The MSI bundles the pinned
+  runtimes (runtimes.json) harvested by `heat` into
+  wix/runtimes-fragment.wxs (ComponentGroup RuntimesCg) during the
+  CI packaging step — the fragment is generated, not committed, and
+  installs runtimes/ beside bin/ (detector probes both
+  <exe-dir>/runtimes and <exe-dir>/../runtimes). The standalone
+  `wixl` path can no longer build this MSI (missing fragment).
 
-  `cargo wix` supplies Version and CargoTargetBinDir automatically. For wixl,
-  pass:
-
-      wixl -D Version=0.1.0 \
-          -D CargoTargetBinDir=target/x86_64-pc-windows-msvc/release \
-          -o dist/span-0.1.0-x86_64.msi wix/main.wxs
+  `cargo wix` supplies Version and CargoTargetBinDir automatically.
 
   Both executables are 64-bit; the package is per-machine and installs into
   Program Files\Span\bin, adding that directory to the system PATH.
@@ -39,6 +38,7 @@
 
     <MajorUpgrade
         Schedule="afterInstallInitialize"
+        AllowSameVersionUpgrades="yes"
         DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
 
     <Media Id="1" Cabinet="span.cab" EmbedCab="yes" />
@@ -46,6 +46,7 @@
     <Icon Id="ProductICO" SourceFile="assets/brand/span.ico" />
     <Property Id="ARPPRODUCTICON" Value="ProductICO" />
     <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/sandikodev/span" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
@@ -88,13 +89,9 @@
             WorkingDirectory="Bin"
             Icon="ProductICO" />
         <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
-        <RegistryValue
-            Root="HKCU"
-            Key="Software\sandikodev\Span"
-            Name="installed"
-            Type="integer"
-            Value="1"
-            KeyPath="yes" />
+        <!-- No HKCU KeyPath hack: in a per-machine package that made
+             this component per-user and corrupted ARP registration.
+             The shortcut itself is the component keypath. -->
       </Component>
     </DirectoryRef>
 
@@ -111,6 +108,8 @@
       <ComponentRef Id="SpanGui" />
       <ComponentRef Id="LicenseFile" />
       <ComponentRef Id="StartMenuShortcut" />
+      <!-- Bundled runtimes harvested by heat in CI (see header). -->
+      <ComponentGroupRef Id="RuntimesCg" />
 
       <Feature
           Id="Environment"
@@ -121,6 +120,8 @@
         <ComponentRef Id="PathEnv" />
       </Feature>
     </Feature>
+
+    <WixVariable Id="WixUILicenseRtf" Value="wix/License.rtf" />
 
     <UI>
       <UIRef Id="WixUI_FeatureTree" />

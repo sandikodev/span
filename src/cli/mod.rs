@@ -267,9 +267,32 @@ fn launch_ui(cli: &Cli, minimized: bool) -> Result<u8, CliError> {
         command.arg("--minimized");
     }
     command.stdin(Stdio::null());
-    command
+    let mut child = command
         .spawn()
         .map_err(|e| CliError::failure(format!("launch {}: {e}", gui.display())))?;
+    // Poll briefly: a GUI that dies within ~600ms (missing display,
+    // GPU/window creation failure, config load error) must surface
+    // here instead of a silent prompt return. The windows-subsystem
+    // child has no console, so point at its log file.
+    let log_path = crate::gui::gui_log_path();
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(CliError::failure(format!(
+                    "span-gui exited immediately ({status}); if Span is already running in the tray it was forwarded there and should come to the foreground — otherwise see the GUI log: {}",
+                    log_path.display()
+                )));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(CliError::failure(format!(
+                    "waiting for span-gui: {e} (see GUI log: {})",
+                    log_path.display()
+                )));
+            }
+        }
+    }
     Ok(EXIT_OK)
 }
 

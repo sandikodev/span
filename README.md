@@ -69,7 +69,7 @@ Global flags: `--config <path>` (config.toml), `--servers <path>` (servers.json,
 
 ## Quick Start
 
-1. **Get Span.** Download a bundled archive for your OS from [Releases](https://github.com/sandikodev/span/releases): Linux tarball or Windows zip (both ship pinned runtimes in `./runtimes/`). The Windows `.msi` and Debian `.deb` contain only the Span binaries and expect system components (Node ≥ 20 or Bun, supergateway, cloudflared) on `PATH`.
+1. **Get Span.** Download a bundled archive for your OS from [Releases](https://github.com/sandikodev/span/releases): Linux tarball or Windows zip (both ship pinned runtimes in `./runtimes/`). The Windows `.msi` installs the same bundled runtimes under `Program Files\Span\runtimes` (detected beside `bin\`); the Debian `.deb` contains only the Span binaries and expects system components (Node ≥ 20 or Bun, supergateway, cloudflared) on `PATH`.
 2. **Create config:** `span config init` writes `config.toml` and a starter `servers.json` (one demo filesystem server — edit it to expose the MCP servers you actually want, e.g. your `codebase-memory-mcp` or any stdio MCP server supergateway can spawn).
 3. **Check:** `span doctor` — every required component should be `found` (source `bundled` is fine).
 4. **Run:** `span start`. It prints the public tunnel URL.
@@ -150,7 +150,7 @@ Layout: `src/cli/` commands · `src/supervisor/` stack + tunnel providers · `sr
 
 - More tunnel providers behind the existing trait (Tailscale Funnel, ngrok, bore, frp, SSH reverse tunnels) — each is one submodule plus detector registration.
 - Provider-side access policies for the named-tunnel path (the honest route to OAuth-grade protection for clients that require it, without wrapping supergateway).
-- MSI bundling (today the zip/tarball are the bundled artifacts; `.msi`/`.deb` are binaries-only).
+- `.deb` bundling (today the `.deb` is binaries-only; zip/tarball/MSI bundle the pinned runtimes).
 
 ## Community, Security & License
 
