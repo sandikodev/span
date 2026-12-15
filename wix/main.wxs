@@ -91,9 +91,17 @@
             WorkingDirectory="Bin"
             Icon="ProductICO" />
         <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
-        <!-- No HKCU KeyPath hack: in a per-machine package that made
-             this component per-user and corrupted ARP registration.
-             The shortcut itself is the component keypath. -->
+        <!-- Standard WiX shortcut pattern: ICE38/ICE43 require an
+             HKCU registry KeyPath for shortcut components. This does
+             not make the package per-user; ARP registration stays
+             per-machine via the package InstallScope. -->
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\sandikodev\Span"
+            Name="installed"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
       </Component>
     </DirectoryRef>
 
