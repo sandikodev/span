@@ -20,15 +20,11 @@ if (project.trailingSlash === 'never') dataAttributes['data-strip-trailing-slash
 ---
 
 <site-search class={Astro.props.class} {...dataAttributes}>
-  <button
-    data-open-modal
-    disabled
-    aria-label={Astro.locals.t('search.label')}
-    aria-keyshortcuts="Control+K"
-  >
+  <button data-open-modal disabled aria-keyshortcuts="Control+K">
     <Icon name="magnifier" />
-    <span class="sl-hidden md:sl-block" aria-hidden="true">{Astro.locals.t('search.label')}</span>
-    <kbd class="sl-hidden md:sl-flex" style="display: none;">
+    <span class="sr-only md:sl-hidden">{Astro.locals.t('search.label')}</span>
+    <span class="sl-hidden md:sl-block">{Astro.locals.t('search.label')}</span>
+    <kbd class="sl-hidden md:sl-flex" aria-hidden="true" style="display: none;">
       <kbd>{Astro.locals.t('search.ctrlKey')}</kbd><kbd>K</kbd>
     </kbd>
   </button>

@@ -2,6 +2,8 @@
 import StarlightHead from '@astrojs/starlight/components/Head.astro'
 import spaceGrotesk600 from '@fontsource/space-grotesk/files/space-grotesk-latin-600-normal.woff2?url'
 import ibmPlexSans400 from '@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?url'
+import ibmPlexSans600 from '@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2?url'
+import jetbrainsMono400 from '@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2?url'
 import { getLatestRelease } from '../lib/releases'
 
 const { entry } = Astro.locals.starlightRoute
@@ -70,6 +72,8 @@ if (isHome) {
 <StarlightHead />
 <link rel="preload" as="font" type="font/woff2" href={spaceGrotesk600} crossorigin />
 <link rel="preload" as="font" type="font/woff2" href={ibmPlexSans400} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={ibmPlexSans600} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={jetbrainsMono400} crossorigin />
 <link rel="apple-touch-icon" sizes="180x180" href="/span/brand/apple-touch-icon.png" />
 <link rel="manifest" href="/span/manifest.webmanifest" />
 <link
