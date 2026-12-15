@@ -9,7 +9,7 @@
     "dev": "astro dev",
     "prebuild": "bun scripts/sync-docs.mjs",
     "check": "node ./node_modules/astro/astro.js check",
-    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
+    "typecheck": "node ./node_modules/astro/astro.js sync && node ./node_modules/typescript/bin/tsc --noEmit",
     "build": "node ./node_modules/astro/astro.js build",
     "audit": "bun scripts/audit-site.mjs",
     "preview": "astro preview"
