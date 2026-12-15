@@ -45,6 +45,22 @@ export default defineConfig({
         alt: 'Span Logo',
       },
       favicon: '/brand/span-logo.png',
+      head: [
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image',
+            content: 'https://sandikodev.github.io/span/brand/social-preview.png',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: {
+            name: 'twitter:image',
+            content: 'https://sandikodev.github.io/span/brand/social-preview.png',
+          },
+        },
+      ],
       social: {
         github: 'https://github.com/sandikodev/span',
       },

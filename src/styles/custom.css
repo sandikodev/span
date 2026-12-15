@@ -841,11 +841,47 @@ table.span-release-table {
 }
 
 @media (min-width: 641px) {
-  .sl-markdown-content .span-table-wrap > table td:first-child code,
-  .not-content .span-table-wrap > table td:first-child code,
-  .span-table-wrap > table td:first-child code {
+  .sl-markdown-content .span-table-wrap > table:not(:has(th:nth-child(3))) td:first-child code,
+  .not-content .span-table-wrap > table:not(:has(th:nth-child(3))) td:first-child code,
+  .span-table-wrap > table:not(:has(th:nth-child(3))) td:first-child code {
     white-space: nowrap;
   }
+
+  .sl-markdown-content .span-table-wrap > table:has(th:nth-child(3)) td code,
+  .not-content .span-table-wrap > table:has(th:nth-child(3)) td code,
+  .span-table-wrap > table:has(th:nth-child(3)) td code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (min-width: 72rem) {
+  :root {
+    --sl-content-width: 54rem;
+  }
+}
+
+@media (max-width: 49.999rem) {
+  body[data-mobile-menu-expanded] .main-pane {
+    visibility: hidden;
+  }
+
+  #starlight__sidebar.sidebar-pane {
+    background-color: var(--sl-color-bg) !important;
+  }
+}
+
+site-search #starlight__search {
+  --pagefind-ui-primary: var(--span-text-primary);
+  --pagefind-ui-text: var(--span-text-secondary);
+  --pagefind-ui-background: var(--sl-color-bg);
+  --pagefind-ui-border: var(--span-border-hairline);
+}
+
+site-search #starlight__search input.pagefind-ui__search-input {
+  height: 44px !important;
+  min-height: 44px !important;
+  border-radius: 0.5rem !important;
 }
 
 .span-tabular {
