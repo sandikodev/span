@@ -19,6 +19,7 @@ documentation production, or any other multi-agent task.
 | :--- | :--- |
 | [`stream-tunnel-collaboration/`](stream-tunnel-collaboration/SKILL.md) | Roles & authority, relay modes (live MCP vs clipboard), transport selection (stdio/SSE/WS/Streamable HTTP), tunnel bring-up & preflight, singleton-resource mutex, failure modes, readiness verification |
 | [`evidence-handoff-protocol/`](evidence-handoff-protocol/SKILL.md) | The handoff package anatomy (metadata → evidence register → validation → recommendations → return prompt), evidence classifications (OBSERVED/VERIFIED/HYPOTHESIS/UNKNOWN), gate statuses, clipboard hygiene, resume protocol, anti-patterns |
+| [`span-site-audit/`](span-site-audit/SKILL.md) | Static build reversing, multi-viewport dynamic analysis, Google Search Console sitemaps, `llms.txt` readiness, and CI/Lighthouse gates for `sandikodev.github.io/span/` |
 
 Use them together: the first governs *how work flows*, the second
 governs *what a completed unit of work must contain* before anyone

@@ -60,11 +60,7 @@ Most AI coding and automation tools force you into a new chat app or lock your f
 - **Bundled release archives:** Windows `.msi` / `.zip` and Linux `.tar.gz` ship pinned `Node`, `supergateway`, and `cloudflared` in `./runtimes/` right beside `span`. No manual package-manager juggling required (and if you already have system tools on `PATH`, Span detects and uses them).
 - **Multi-device ready:** Give each host its own tunnel hostname and `toolPrefix` (e.g. `laptop_`, `server_`, `lab_`) so multiple Span Agents never collide inside the same AI chat.
 - **Honest diagnostics (`span doctor`):** Tells you immediately which runtimes were detected (`bundled` vs `system`), whether `servers.json` validates, and warns loudly when a public tunnel has no `--apiKeyFile` or provider access policy.
-- **Headless CLI & optional Desktop UI:** Works identically over SSH/tmux (`span start`, `span status`, `span logs`, `--json`) and via a native [CPUI](https://github.com/DEEIX-AI/cpui) desktop window (`span ui`).
-
-<div align="center">
-<img src="assets/screenshots/overview.png" alt="Span Desktop Control Center" width="720" />
-</div>
+- **Headless CLI & optional Desktop UI:** Works identically over SSH/tmux (`span start`, `span status`, `span logs`, `--json`) and via a native [CPUI](https://github.com/DEEIX-AI/cpui) desktop window (`span ui`, previewed on the [interactive web showcase](https://sandikodev.github.io/span/#control-center)).
 
 ---
 
@@ -102,6 +98,7 @@ Browse the full web docs at **[sandikodev.github.io/span](https://sandikodev.git
 | [**Connecting AI Clients**](docs/guides/connecting-clients.md) | Gemini, ChatGPT, Claude, Cursor, Claude Desktop, and authentication tradeoffs (`--apiKeyFile` vs Named Tunnel policies) |
 | [**Recommended MCP Servers**](docs/guides/mcp-servers.md) | Mature community MCP servers (Filesystem, DesktopCommander, Playwright, Git/GitHub, Docker/DB) + `servers.json` recipes |
 | [**CLI & Configuration Reference**](docs/guides/cli-and-config.md) | Every command, `--json` schema, `config.toml`, `servers.json`, and bundled `runtimes.json` pins |
+| [**Site Maintenance & Auditing**](docs/guides/site-maintenance.md) | Build reversing, multi-viewport dynamic checks, Google Search Console sitemaps, and agentic SEO workflow |
 | [**`standalone` Branch**](https://github.com/sandikodev/span/tree/standalone) | Educational reference showing the bare 2-command terminal setup (`npx supergateway` + `cloudflared`) without Span |
 
 ---
