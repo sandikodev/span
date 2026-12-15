@@ -1,7 +1,8 @@
 <!--
   Span Windows Installer (MSI) source.
 
-  Built by `cargo wix` on Windows (CI). The MSI bundles the pinned
+  Built by candle/light directly on Windows (CI; see release.yml).
+  The MSI bundles the pinned
   runtimes (runtimes.json) harvested by `heat` into
   wix/runtimes-fragment.wxs (ComponentGroup RuntimesCg) during the
   CI packaging step — the fragment is generated, not committed, and
@@ -9,7 +10,8 @@
   <exe-dir>/runtimes and <exe-dir>/../runtimes). The standalone
   `wixl` path can no longer build this MSI (missing fragment).
 
-  `cargo wix` supplies Version and CargoTargetBinDir automatically.
+  candle supplies Version, CargoTargetBinDir and RUNTIMES_SRC
+  (absolute staged-bundle path) as preprocessor variables.
 
   Both executables are 64-bit; the package is per-machine and installs into
   Program Files\Span\bin, adding that directory to the system PATH.
