@@ -8,7 +8,8 @@
     "predev": "bun scripts/sync-docs.mjs",
     "dev": "astro dev",
     "prebuild": "bun scripts/sync-docs.mjs",
-    "build": "node ./node_modules/.bin/astro check && node ./node_modules/.bin/astro build",
+    "check": "astro check",
+    "build": "astro build",
     "preview": "astro preview"
   },
   "dependencies": {
