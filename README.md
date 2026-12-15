@@ -2,6 +2,8 @@
 
 Branch ini berdiri sendiri (terpisah penuh dari kode Rust di `main`) sebagai rujukan dan bahan belajar tentang cara paling sederhana menghubungkan server MCP lokal ke klien AI online (`gemini.google.com`, `chatgpt.com`, Claude, Cursor, dan sejenisnya) menggunakan **Supergateway** dan **Cloudflare Tunnel** murni — sekaligus menjelaskan apa saja yang dikerjakan `span` di balik layar.
 
+> **Catatan:** "sederhana" di sini adalah definisi yang opinionated, yaitu sederhana menurut sudut pandang teknis: hanya dua komponen (Supergateway dan Cloudflare Tunnel) dan tanpa lapisan tambahan. Bagi kebanyakan orang, terutama yang awam, ini tidak sederhana. Terminal, Node/Bun, API key, proses background, dan URL tunnel yang berubah-ubah harus diurus sendiri. Anggap dokumen ini bahan belajar, bukan panduan praktis untuk semua orang.
+
 ---
 
 ## Cara Paling Cepat di Terminal (Tanpa `span`, Tanpa Skrip Tambahan)
