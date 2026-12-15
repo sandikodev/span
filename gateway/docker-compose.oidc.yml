@@ -1,0 +1,37 @@
+# Reference stack for permanent production OAuth 2.1 + OIDC (RFC 9728 / DCR / PKCE)
+# Pair this with:
+#   1. A Cloudflare Named Tunnel pointing https://mcp.<your-domain> -> http://host.docker.internal:8010
+#      and https://id.<your-domain> -> http://pocket-id:1411
+#   2. servers.oidc-jwt.example.json copied to servers.json with your real domains
+#
+# Required env vars in .env (do not commit):
+#   POCKET_ID_APP_URL=https://id.example.com
+#   POCKET_ID_ENCRYPTION_KEY=<32+ char random secret>
+#   CLOUDFLARE_TUNNEL_TOKEN=<named tunnel token from Zero Trust dashboard>
+
+services:
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id:v1
+    restart: unless-stopped
+    environment:
+      APP_URL: ${POCKET_ID_APP_URL:-https://id.example.com}
+      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:-change-me-32-chars-minimum-secret}
+      TRUST_PROXY: "true"
+    ports:
+      - "127.0.0.1:1411:1411"
+    volumes:
+      - pocket_id_data:/app/data
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-replace-with-named-tunnel-token}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - pocket-id
+
+volumes:
+  pocket_id_data:

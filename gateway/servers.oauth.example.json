@@ -1,0 +1,44 @@
+{
+  "port": 8000,
+  "host": "127.0.0.1",
+  "logLevel": "info",
+  "logFormat": "json",
+  "outputTransport": "streamableHttp",
+  "stateful": true,
+  "sessionTimeout": 1800000,
+  "cors": ["*"],
+  "healthEndpoint": ["/healthz"],
+  "mcpServers": {
+    "gateway": {
+      "path": "/",
+      "jwt": {
+        "issuer": "https://id.example.com",
+        "audience": "https://mcp.example.com/mcp",
+        "authorizationServers": ["https://id.example.com"],
+        "resource": "https://mcp.example.com/mcp",
+        "resourceName": "Host MCP Gateway",
+        "requiredScopes": ["mcp:tools"]
+      },
+      "mcpServers": {
+        "filesystem": {
+          "command": "npx",
+          "args": ["-y", "@modelcontextprotocol/server-filesystem", "${MCP_FILESYSTEM_ROOT:-.}"],
+          "toolPrefix": "fs_",
+          "processSharing": "all"
+        },
+        "host": {
+          "command": "bun",
+          "args": ["../host-mcp/src/index.ts"],
+          "env": {
+            "HOST_MCP_PROFILE": "${HOST_MCP_PROFILE:-workspace}",
+            "HOST_MCP_WORKSPACE_ROOTS": "${HOST_MCP_WORKSPACE_ROOTS:-.}",
+            "HOST_MCP_AUDIT_LOG": "./logs/host-audit.jsonl"
+          },
+          "toolPrefix": "host_",
+          "processSharing": "all",
+          "minProcesses": 1
+        }
+      }
+    }
+  }
+}

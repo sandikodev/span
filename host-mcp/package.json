@@ -1,0 +1,11 @@
+{
+  "name": "host-mcp",
+  "version": "0.1.0",
+  "description": "Lightweight stdio MCP server exposing Linux host inspection, shell execution, bounded filesystem, and read-only tmux inspection for Supergateway.",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^4.5.4"
+  }
+}

@@ -1,0 +1,6 @@
+.DS_Store
+node_modules/
+gateway/.api-key
+gateway/logs/
+gateway/run/
+*.log
