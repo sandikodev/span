@@ -1,10 +1,10 @@
 ---
-import { formatBytes, releases, runtimes } from '../lib/releases'
+import { formatBytes, releases, renderReleaseNotesHtml, runtimes } from '../lib/releases'
 ---
 
-<section class="span-section">
-  <div class="span-card" style="margin-bottom: 1.5rem;">
-    <h3 style="margin-top: 0;">Current Bundled Runtime Pins (<code>runtimes.json</code>)</h3>
+<section class="span-section span-releases-section not-content">
+  <div class="span-card span-runtime-card">
+    <h3>Current Bundled Runtime Pins (<code>runtimes.json</code>)</h3>
     <p>
       Node.js <code>{runtimes.node_version}</code> · supergateway{' '}
       <code>{runtimes.supergateway_version}</code> · cloudflared{' '}
@@ -13,14 +13,12 @@ import { formatBytes, releases, runtimes } from '../lib/releases'
   </div>
 
   {releases.map((rel) => (
-    <div class="span-card" style="margin-bottom: 1.5rem;">
-      <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.5rem;">
-        <h2 style="margin: 0;">
-          {rel.tag_name}{' '}
-          {rel.prerelease && (
-            <span class="span-node-tag" style="margin-left: 0.4rem;">Pre-release</span>
-          )}
-        </h2>
+    <article class="span-card span-release-card">
+      <div class="span-release-header">
+        <div class="span-release-title-row">
+          <h2>{rel.tag_name}</h2>
+          {rel.prerelease && <span class="span-node-tag">Pre-release</span>}
+        </div>
         <span class="span-meta">
           Published {new Date(rel.published_at).toISOString().slice(0, 10)} ·{' '}
           <a href={rel.html_url} target="_blank" rel="noopener">View on GitHub</a>
@@ -28,29 +26,41 @@ import { formatBytes, releases, runtimes } from '../lib/releases'
       </div>
 
       {rel.body && (
-        <p style="margin: 0.85rem 0 1rem; white-space: pre-line;">{rel.body}</p>
+        <div class="span-release-notes" set:html={renderReleaseNotesHtml(rel.body)} />
       )}
 
-      <table>
-        <thead>
-          <tr>
-            <th>Artifact</th>
-            <th>Size</th>
-            <th>Digest (SHA256)</th>
-            <th>Download</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rel.assets.map((asset) => (
+      <div class="span-table-wrap">
+        <table class="span-release-table">
+          <thead>
             <tr>
-              <td><code>{asset.name}</code></td>
-              <td>{formatBytes(asset.size)}</td>
-              <td><code>{asset.digest ? asset.digest.replace('sha256:', '').slice(0, 16) + '…' : '—'}</code></td>
-              <td><a href={asset.browser_download_url}>Download</a></td>
+              <th>Artifact</th>
+              <th>Size</th>
+              <th>Digest (SHA256)</th>
+              <th>Download</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {rel.assets.map((asset) => (
+              <tr>
+                <td data-label="Artifact">
+                  <code>{asset.name}</code>
+                </td>
+                <td data-label="Size" class="span-tabular">
+                  {formatBytes(asset.size)}
+                </td>
+                <td data-label="Digest (SHA256)" class="span-tabular">
+                  <code>{asset.digest ? asset.digest.replace('sha256:', '').slice(0, 16) + '…' : '—'}</code>
+                </td>
+                <td data-label="Download">
+                  <a class="span-release-dl-link" href={asset.browser_download_url}>
+                    Download
+                  </a>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </article>
   ))}
 </section>

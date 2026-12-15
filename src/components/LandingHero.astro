@@ -5,11 +5,11 @@ const latest = getLatestRelease()
 const tag = latest?.tag_name ?? 'v0.1.0-alpha.1'
 ---
 
-<section class="span-hero">
-  <div>
+<section class="span-hero not-content">
+  <div class="span-hero-copy">
     <div class="span-kicker">
       <span>Latest: {tag}</span>
-      <span>·</span>
+      <span aria-hidden="true">·</span>
       <span>MIT Open Source</span>
     </div>
     <h1>Connect all your devices to the Cloud AI you already use.</h1>
@@ -19,7 +19,7 @@ const tag = latest?.tag_name ?? 'v0.1.0-alpha.1'
       <strong>Claude</strong>, <strong>Kimi</strong>, <strong>DeepSeek</strong>, or any MCP client —
       through native <code>supergateway</code> and a secure tunnel, with zero wrapper lock-in.
     </p>
-    <div class="span-cta-row">
+    <div class="span-hero-actions">
       <a class="span-btn span-btn-primary" href="#download-os">Download Span ({tag})</a>
       <a class="span-btn span-btn-secondary" href="/span/guides/getting-started/">Read Docs</a>
       <a
@@ -33,7 +33,7 @@ const tag = latest?.tag_name ?? 'v0.1.0-alpha.1'
     </div>
   </div>
 
-  <div class="span-media-frame">
+  <div class="span-hero-media span-media-frame">
     <img src="/span/brand/span-hero.gif" alt="Span bridge banner" />
   </div>
 </section>

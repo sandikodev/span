@@ -1,4 +1,4 @@
-<section class="span-section">
+<section class="span-section not-content">
   <div class="span-section-head">
     <h2>One Cloud AI Brain · Multiple "Span Agents"</h2>
     <p>
@@ -7,36 +7,38 @@
     </p>
   </div>
 
-  <div class="span-diagram">
-    <div class="span-node" style="text-align: center; border-color: rgba(59, 130, 246, 0.5);">
+  <div class="span-arch-diagram">
+    <div class="span-arch-node span-arch-coordinator">
       <div class="span-node-tag">Cloud AI WebUI Coordinator</div>
-      <strong>gemini.google.com · chatgpt.com · claude.ai · kimi.ai · deepseek.com · muse.ai</strong>
-      <p style="margin: 0.35rem 0 0; font-size: 0.88rem; color: #94a3b8;">
+      <strong class="span-arch-title">
+        gemini.google.com · chatgpt.com · claude.ai · kimi.ai · deepseek.com · muse.ai
+      </strong>
+      <p class="span-arch-desc">
         Remembers which machine owns which workspace, repo, GPU, or notes across conversations
       </p>
     </div>
 
     <div class="span-flow-row">
-      <div class="span-node">
+      <div class="span-arch-node">
         <div class="span-node-tag">Span Laptop</div>
-        <strong><code>https://laptop.domain/mcp</code></strong>
-        <p style="margin: 0.4rem 0 0; font-size: 0.85rem; color: #94a3b8;">
+        <strong class="span-arch-endpoint"><code>https://laptop.domain/mcp</code></strong>
+        <p class="span-arch-desc">
           <code>toolPrefix: "laptop_"</code><br />
           Files + Git + Terminal via native <code>supergateway</code>
         </p>
       </div>
-      <div class="span-node">
+      <div class="span-arch-node">
         <div class="span-node-tag">Span School / Lab PC</div>
-        <strong><code>https://lab.domain/mcp</code></strong>
-        <p style="margin: 0.4rem 0 0; font-size: 0.85rem; color: #94a3b8;">
+        <strong class="span-arch-endpoint"><code>https://lab.domain/mcp</code></strong>
+        <p class="span-arch-desc">
           <code>toolPrefix: "lab_"</code><br />
           Scoped read-only folders via official filesystem MCP
         </p>
       </div>
-      <div class="span-node">
+      <div class="span-arch-node">
         <div class="span-node-tag">Span Headless Server</div>
-        <strong><code>https://srv.domain/mcp</code></strong>
-        <p style="margin: 0.4rem 0 0; font-size: 0.85rem; color: #94a3b8;">
+        <strong class="span-arch-endpoint"><code>https://srv.domain/mcp</code></strong>
+        <p class="span-arch-desc">
           <code>toolPrefix: "srv_"</code><br />
           Docker, GPUs, databases, build logs over CLI supervisor
         </p>

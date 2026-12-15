@@ -1,9 +1,40 @@
 import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
 
+function wrapMarkdownTables() {
+  return (tree) => {
+    const visit = (node) => {
+      if (!node || !Array.isArray(node.children)) return
+      const isAlreadyWrapped =
+        node.type === 'element' &&
+        node.tagName === 'div' &&
+        Array.isArray(node.properties?.className) &&
+        node.properties.className.includes('span-table-wrap')
+
+      for (let i = 0; i < node.children.length; i++) {
+        const child = node.children[i]
+        if (!isAlreadyWrapped && child && child.type === 'element' && child.tagName === 'table') {
+          node.children[i] = {
+            type: 'element',
+            tagName: 'div',
+            properties: { className: ['span-table-wrap', 'not-content'] },
+            children: [child],
+          }
+        } else {
+          visit(child)
+        }
+      }
+    }
+    visit(tree)
+  }
+}
+
 export default defineConfig({
   site: 'https://sandikodev.github.io',
   base: '/span',
+  markdown: {
+    rehypePlugins: [wrapMarkdownTables],
+  },
   integrations: [
     starlight({
       title: 'Span',
