@@ -1,0 +1,87 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "runtimes.json"
+      - "docs/**"
+      - "assets/**"
+      - ".github/workflows/pages.yml"
+  release:
+    types:
+      - published
+      - edited
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build AstroJS docs & landing site
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main (docs, changelog, assets, runtimes)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main-ref
+
+      - name: Checkout site branch (AstroJS + Starlight source)
+        uses: actions/checkout@v4
+        with:
+          ref: site
+          path: site-src
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Fetch latest GitHub Release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site-src/src/data
+          curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases?per_page=10" \
+            > site-src/src/data/releases.json
+
+      - name: Sync docs, CHANGELOG, and brand assets from main
+        run: |
+          bun site-src/scripts/sync-docs.mjs --source "$PWD/main-ref" --target "$PWD/site-src"
+
+      - name: Install dependencies & build Astro site
+        working-directory: site-src
+        run: |
+          bun install --frozen-lockfile
+          SKIP_SYNC=1 bun run build
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site-src/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
