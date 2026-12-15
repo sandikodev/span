@@ -95,6 +95,7 @@ export default defineConfig({
   trailingSlash: 'always',
   build: {
     inlineStylesheets: 'always',
+    assets: 'assets',
   },
   markdown: {
     rehypePlugins: [wrapMarkdownTables],

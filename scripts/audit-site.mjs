@@ -106,9 +106,10 @@ async function main() {
   }
 
   // Validate Pagefind external CSS split
-  const astroFiles = await fs.readdir(path.join(distDir, '_astro'))
+  const assetsDir = path.join(distDir, 'assets')
+  const astroFiles = await fs.readdir(assetsDir)
   if (!astroFiles.some((f) => /^ui\..*\.css$/.test(f))) {
-    fail('Expected lazy Pagefind CSS chunk dist/_astro/ui.*.css to be extracted')
+    fail('Expected lazy Pagefind CSS chunk dist/assets/ui.*.css to be extracted')
   }
 
   const htmlFiles = await listHtmlFiles(distDir)
