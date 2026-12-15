@@ -134,7 +134,7 @@ jobs:
           }
           if (-not $heat) { throw "heat.exe not found (WiX v3 toolset required to harvest bundled runtimes for the MSI)" }
           $heatPath = if ($heat.Source) { $heat.Source } else { $heat.FullName }
-          & $heatPath dir $dest -cg RuntimesCg -dr APPLICATIONFOLDER -gg -sfrag -var RUNTIMES_SRC -out wix\runtimes-fragment.wxs
+          & $heatPath dir $dest -cg RuntimesCg -dr APPLICATIONFOLDER -gg -sfrag -var var.RUNTIMES_SRC -out wix\runtimes-fragment.wxs
           if ($LASTEXITCODE -ne 0) { throw "heat failed harvesting runtimes fragment" }
       # windows-latest ships the legacy WiX v3 toolset (candle.exe/light.exe),
       # which is what wix/main.wxs targets. Invoke candle/light directly
@@ -148,7 +148,7 @@ jobs:
           $binDir = "$PWD\target\release"
           $rtSrc = "$PWD\bundle\runtimes"
           New-Item -ItemType Directory -Force target\wix | Out-Null
-          candle -arch x64 -dVersion=$version -dCargoTargetBinDir=$binDir -dRUNTIMES_SRC=$rtSrc -out target\wix\ wix\main.wxs wix\runtimes-fragment.wxs
+          candle -arch x64 "-dVersion=$version" "-dCargoTargetBinDir=$binDir" "-dRUNTIMES_SRC=$rtSrc" -out target\wix\ wix\main.wxs wix\runtimes-fragment.wxs
           if ($LASTEXITCODE -ne 0) { throw "candle failed" }
           light -b $PWD -o "target\wix\span-$version-x86_64.msi" target\wix\main.wixobj target\wix\runtimes-fragment.wixobj
           if ($LASTEXITCODE -ne 0) { throw "light failed" }
