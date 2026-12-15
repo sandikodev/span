@@ -1,0 +1,89 @@
+---
+import { classifyReleaseAssets, formatBytes, getLatestRelease, runtimes } from '../lib/releases'
+
+const latest = getLatestRelease()
+const classified = latest ? classifyReleaseAssets(latest) : []
+const windowsAssets = classified.filter((a) => a.platform === 'windows')
+const linuxAssets = classified.filter((a) => a.platform === 'linux')
+const checksums = classified.find((a) => a.platform === 'checksums')
+---
+
+<section id="download-os" class="span-section">
+  <div class="span-section-head">
+    <h2>Download Span {latest ? `(${latest.tag_name})` : ''}</h2>
+    <p id="span-os-hint">
+      Bundled Windows (.msi / .zip) and Linux (.tar.gz) packages ship pinned
+      <strong>Node {runtimes.node_version}</strong>,
+      <strong>supergateway {runtimes.supergateway_version}</strong>, and
+      <strong>cloudflared {runtimes.cloudflared_version}</strong> inside <code>./runtimes/</code>.
+    </p>
+  </div>
+
+  <div class="span-grid-3">
+    {[...windowsAssets, ...linuxAssets].map((item) => (
+      <div
+        class={`span-dl-card ${item.recommended ? 'recommended' : ''}`}
+        data-platform={item.platform}
+      >
+        <div>
+          <div class="span-node-tag">{item.platform.toUpperCase()}</div>
+          <h3 style="margin: 0.35rem 0 0.35rem;">{item.label}</h3>
+          <p style="margin: 0; font-size: 0.9rem; color: var(--sl-color-gray-2);">
+            {item.subtitle}
+          </p>
+        </div>
+        <div>
+          <div class="span-meta" style="margin-bottom: 0.65rem;">
+            Size: {formatBytes(item.asset.size)}
+            {item.asset.digest ? ` · ${item.asset.digest.slice(0, 18)}…` : ''}
+          </div>
+          <a class="span-btn span-btn-primary" href={item.asset.browser_download_url}>
+            Download ({item.asset.name.split('.').slice(-1)[0]})
+          </a>
+        </div>
+      </div>
+    ))}
+
+    <div class="span-dl-card" data-platform="macos">
+      <div>
+        <div class="span-node-tag">MACOS / OTHER OS</div>
+        <h3 style="margin: 0.35rem 0 0.35rem;">Build from Source (Cargo)</h3>
+        <p style="margin: 0; font-size: 0.9rem; color: var(--sl-color-gray-2);">
+          Install cleanly on macOS, ARM64, or headless servers with Rust 1.89+ and system tools.
+        </p>
+      </div>
+      <div>
+        <div class="span-meta" style="margin-bottom: 0.65rem;">cargo install --path . --locked</div>
+        <a class="span-btn span-btn-secondary" href="/span/guides/getting-started/">
+          Source Install Guide
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <p style="margin-top: 1rem; font-size: 0.9rem; color: var(--sl-color-gray-2);">
+    {checksums && (
+      <>
+        Verify downloads with{' '}
+        <a href={checksums.asset.browser_download_url}><code>SHA256SUMS</code></a> ·{' '}
+      </>
+    )}
+    <a href="/span/releases/">Full release details & checksums →</a>
+  </p>
+</section>
+
+<script>
+  const ua = navigator.userAgent.toLowerCase()
+  const hint = document.getElementById('span-os-hint')
+  let detected = ''
+  if (ua.includes('windows')) detected = 'windows'
+  else if (ua.includes('linux')) detected = 'linux'
+  else if (ua.includes('mac os') || ua.includes('macintosh')) detected = 'macos'
+
+  if (detected && hint) {
+    document.querySelectorAll('.span-dl-card[data-platform]').forEach((el) => {
+      const p = el.getAttribute('data-platform')
+      if (p !== detected) el.classList.remove('recommended')
+    })
+  }
+</script>

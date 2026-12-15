@@ -1,0 +1,39 @@
+---
+import { getLatestRelease } from '../lib/releases'
+
+const latest = getLatestRelease()
+const tag = latest?.tag_name ?? 'v0.1.0-alpha.1'
+---
+
+<section class="span-hero">
+  <div>
+    <div class="span-kicker">
+      <span>Latest: {tag}</span>
+      <span>·</span>
+      <span>MIT Open Source</span>
+    </div>
+    <h1>Connect all your devices to the Cloud AI you already use.</h1>
+    <p class="span-lead">
+      Turn any laptop, school PC, workstation, or headless Linux server into a named
+      <strong>Span Agent</strong> reachable from <strong>Gemini</strong>, <strong>ChatGPT</strong>,
+      <strong>Claude</strong>, <strong>Kimi</strong>, <strong>DeepSeek</strong>, or any MCP client —
+      through native <code>supergateway</code> and a secure tunnel, with zero wrapper lock-in.
+    </p>
+    <div class="span-cta-row">
+      <a class="span-btn span-btn-primary" href="#download-os">Download Span ({tag})</a>
+      <a class="span-btn span-btn-secondary" href="/span/guides/getting-started/">Read Docs</a>
+      <a
+        class="span-btn span-btn-secondary"
+        href="https://github.com/sandikodev/span/tree/standalone"
+        target="_blank"
+        rel="noopener"
+      >
+        Standalone CLI
+      </a>
+    </div>
+  </div>
+
+  <div class="span-media-frame">
+    <img src="/span/brand/span-hero.gif" alt="Span bridge banner" />
+  </div>
+</section>

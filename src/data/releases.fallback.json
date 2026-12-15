@@ -1,0 +1,42 @@
+[
+  {
+    "tag_name": "v0.1.0-alpha.1",
+    "name": "v0.1.0-alpha.1",
+    "prerelease": true,
+    "published_at": "2026-12-15T01:20:54Z",
+    "html_url": "https://github.com/sandikodev/span/releases/tag/v0.1.0-alpha.1",
+    "body": "Pre-release build with bundled runtimes (Node 22.21.0, supergateway 4.4.0, cloudflared 2026.12.0), Windows MSI + zip, and Linux tar.gz + .deb.",
+    "assets": [
+      {
+        "name": "span-0.1.0-x86_64.msi",
+        "size": 68659210,
+        "browser_download_url": "https://github.com/sandikodev/span/releases/download/v0.1.0-alpha.1/span-0.1.0-x86_64.msi",
+        "digest": "sha256:640060726d11462c3e9dbf9dc78d0df45f4ea766927b770bc0f07d58c10951cb"
+      },
+      {
+        "name": "span-0.1.0-windows-x86_64.zip",
+        "size": 71387277,
+        "browser_download_url": "https://github.com/sandikodev/span/releases/download/v0.1.0-alpha.1/span-0.1.0-windows-x86_64.zip",
+        "digest": "sha256:f35fc1c0be0d49b99db70f17e39ae70075e533f564a844fb4e384187ab5cb9ac"
+      },
+      {
+        "name": "span-0.1.0-linux-x86_64.tar.gz",
+        "size": 94364338,
+        "browser_download_url": "https://github.com/sandikodev/span/releases/download/v0.1.0-alpha.1/span-0.1.0-linux-x86_64.tar.gz",
+        "digest": "sha256:389cdea3d5e56fb6f8af560d2b93a5d57dbd464c07236cfaaf742a5cafb1c55b"
+      },
+      {
+        "name": "span_0.1.0-1_amd64.deb",
+        "size": 5990328,
+        "browser_download_url": "https://github.com/sandikodev/span/releases/download/v0.1.0-alpha.1/span_0.1.0-1_amd64.deb",
+        "digest": "sha256:37ca8b718d1f36c33a1a3fb4a7c743e49ed091af84ad5043c1314c8cab919771"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 378,
+        "browser_download_url": "https://github.com/sandikodev/span/releases/download/v0.1.0-alpha.1/SHA256SUMS",
+        "digest": "sha256:3d4da394699118693c258784da079a68c21b03ba0a48b020c154d00832d3fc83"
+      }
+    ]
+  }
+]

@@ -1,0 +1,21 @@
+{
+  "name": "span-site",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "sync": "bun scripts/sync-docs.mjs",
+    "predev": "bun scripts/sync-docs.mjs",
+    "dev": "astro dev",
+    "prebuild": "bun scripts/sync-docs.mjs",
+    "build": "astro check && astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/check": "^0.9.4",
+    "@astrojs/starlight": "^0.32.4",
+    "astro": "^5.5.5",
+    "sharp": "^0.33.5",
+    "typescript": "^5.8.2"
+  }
+}

@@ -1,0 +1,56 @@
+---
+import { formatBytes, releases, runtimes } from '../lib/releases'
+---
+
+<section class="span-section">
+  <div class="span-card" style="margin-bottom: 1.5rem;">
+    <h3 style="margin-top: 0;">Current Bundled Runtime Pins (<code>runtimes.json</code>)</h3>
+    <p>
+      Node.js <code>{runtimes.node_version}</code> · supergateway{' '}
+      <code>{runtimes.supergateway_version}</code> · cloudflared{' '}
+      <code>{runtimes.cloudflared_version}</code>
+    </p>
+  </div>
+
+  {releases.map((rel) => (
+    <div class="span-card" style="margin-bottom: 1.5rem;">
+      <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.5rem;">
+        <h2 style="margin: 0;">
+          {rel.tag_name}{' '}
+          {rel.prerelease && (
+            <span class="span-node-tag" style="margin-left: 0.4rem;">Pre-release</span>
+          )}
+        </h2>
+        <span class="span-meta">
+          Published {new Date(rel.published_at).toISOString().slice(0, 10)} ·{' '}
+          <a href={rel.html_url} target="_blank" rel="noopener">View on GitHub</a>
+        </span>
+      </div>
+
+      {rel.body && (
+        <p style="margin: 0.85rem 0 1rem; white-space: pre-line;">{rel.body}</p>
+      )}
+
+      <table>
+        <thead>
+          <tr>
+            <th>Artifact</th>
+            <th>Size</th>
+            <th>Digest (SHA256)</th>
+            <th>Download</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rel.assets.map((asset) => (
+            <tr>
+              <td><code>{asset.name}</code></td>
+              <td>{formatBytes(asset.size)}</td>
+              <td><code>{asset.digest ? asset.digest.replace('sha256:', '').slice(0, 16) + '…' : '—'}</code></td>
+              <td><a href={asset.browser_download_url}>Download</a></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  ))}
+</section>

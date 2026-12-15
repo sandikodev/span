@@ -1,0 +1,11 @@
+---
+title: Releases & Downloads
+description: Download bundled installers and portable archives for Span, verify SHA256SUMS, and inspect pinned runtimes.
+editUrl: false
+---
+
+import ReleaseList from '../../components/ReleaseList.astro'
+
+Every bundled release includes pinned versions of **Node.js**, **supergateway**, and **cloudflared** inside `./runtimes/` (except the Debian `.deb`, which links cleanly against your system packages).
+
+<ReleaseList />
