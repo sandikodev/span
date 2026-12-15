@@ -150,7 +150,7 @@ jobs:
           New-Item -ItemType Directory -Force target\wix | Out-Null
           candle -arch x64 "-dVersion=$version" "-dCargoTargetBinDir=$binDir" "-dRUNTIMES_SRC=$rtSrc" -out target\wix\ wix\main.wxs wix\runtimes-fragment.wxs
           if ($LASTEXITCODE -ne 0) { throw "candle failed" }
-          light -b $PWD -o "target\wix\span-$version-x86_64.msi" target\wix\main.wixobj target\wix\runtimes-fragment.wixobj
+          light -ext WixUIExtension -b $PWD -o "target\wix\span-$version-x86_64.msi" target\wix\main.wixobj target\wix\runtimes-fragment.wixobj
           if ($LASTEXITCODE -ne 0) { throw "light failed" }
       - name: Package Windows artifacts
         shell: pwsh
